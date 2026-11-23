@@ -47,6 +47,7 @@ browser ── one origin ──► frontend container (nginx)
 | `backend/src/main/java/fm/tierlist/` | `config/` (security, YouTube HTTP client + connection pool `YoutubeConfig`, per-request timeouts `YoutubeTimeouts`), `controller/` (YouTube proxy endpoints, batch runner `YoutubeBatch`, error mapping `YoutubeError` / `YoutubeErrorHandler`), `settings/`, `user/`, `duel/` (+ `duel/engine/`, plain Java) |
 | `backend/src/main/resources/db/migration/` | Flyway migrations (`V1__schema.sql`, `V2__activity_item_duels.sql`, `V3__duel_tier_borders.sql`) |
 | `scripts/` | `deploy.sh` (test-gated deploy), `backup.sh`, `restore.sh`, shared `common.sh` |
+| `backup/` | The backup image (`Dockerfile`, the `backup` command: create, list, verify, restore, run) |
 | `docker-compose.yml` / `docker-compose.dev.yml` | Self-host stack / live-reload dev stack |
 | `docs/` | This file, `features.md`, `requirements.md`, `status.md`, `qa-pass.md`, `screenshots/` |
 
@@ -227,7 +228,7 @@ What is **not** in Postgres: playlist contents (YouTube), OAuth tokens and sessi
 
 `docker-compose.yml` (project name `tierlistfm`): `db` (postgres:17-alpine, data in
 the `pgdata` volume or `DB_DATA_LOCATION`), `backend` (no host port), `frontend` (nginx,
-the only published port, `TIERLIST_PORT`), `backup` (nightly `pg_dump`). Every value
+the only published port, `TIERLIST_PORT`), `backup` (the app's own image in `backup/`: nightly `pg_dump` archives and the `backup` command, see README "Backups and restore"). Every value
 comes from `.env` (documented in `.env.example`); self-host steps, reverse-proxy and
 sub-path setup are in the README. `docker-compose.dev.yml` mounts the source for live
 reload and also publishes the backend on `48123`.

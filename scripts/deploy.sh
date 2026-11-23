@@ -34,8 +34,10 @@ if [ "$target" != "frontend" ]; then
 fi
 
 echo "==> All tests passed - deploying"
-# Every deploy gets a restore point (scripts/restore.sh <dump> to go back).
+# Every deploy gets a restore point (scripts/restore.sh <name> to go back),
+# taken by this checkout's backup image (built first, so it is never a stale one).
 if [ -n "$(running db)" ]; then
+  "${compose[@]}" build backup
   scripts/backup.sh
 fi
 if [ "$target" = "frontend" ]; then

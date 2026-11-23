@@ -392,21 +392,29 @@ scripts/backup.sh / scripts/restore.sh    # database backup / restore
   (`server.forward-headers-strategy: framework`) to build it behind proxies/HTTPS.
   Never add homelab/proxy-specific config (Traefik labels, external networks) here. Rebuilding either container clears
   the backend's in-memory session, so you'll need to log in again after a redeploy.
-- **Backups**: the database is the whole state (no user files), so a backup is one
-  gzipped plain-SQL `pg_dump` (`--no-owner --no-privileges`). The `backup` Compose service
-  (`prodrigestivill/postgres-backup-local:17`) dumps `db` on `BACKUP_SCHEDULE` (`@daily`)
-  into the gitignored `./backups/` (`daily/`, `weekly/`, `monthly/`, `last/`, file names
-  `yt-*`; `BACKUP_KEEP_DAYS/WEEKS/MONTHS` 7/4/6; runs as `PUID`/`PGID`; folder =
-  `BACKUP_LOCATION`). `scripts/backup.sh` takes one now
-  (`<BACKUP_LOCATION>/tierlistfm-YYYYmmdd-HHMMSS.sql.gz`, path on the last stdout line),
-  `scripts/restore.sh [file|latest] [--yes]` restores one (load into `<db>_restoring`
-  first, stop backend + backup, `tierlistfm-pre-restore-*` safety backup, drop + rename,
-  restart, per-table row check against the file's COPY blocks; `latest` skips
-  pre-restore files). Shared bits in `scripts/common.sh`: they and
+- **Backups** follow hl's backup contract v1 (`docs/backup-contract.md` in
+  DeM-Conve/project__hl; the four self-hosted apps and `hl` drive them the same way -
+  keep it that way). The database is the whole state (no user files), so a backup is one
+  archive `tierlist.fm-[<tag>-]YYYYmmdd-HHMMSS.tar.gz` (app slug `tierlist.fm`) holding
+  `backup-info.txt` (format=1, app, app_version, created, db, Flyway schema_version, tag,
+  `sha256.db.sql`) and `db.sql` (plain `pg_dump --no-owner --no-privileges`). The `backup`
+  Compose service is the app's own image (`backup/`: postgres:17-alpine + supercronic,
+  labels `backup.contract: "1"`, `backup.stop: "backend"`) whose `backup` command does
+  `create [--tag]`, `list`, `verify` (checksums + load into `<db>_verify`, per-table row
+  check against the COPY blocks), `restore <name|latest>` (load into `<db>_restoring`,
+  `pre-restore` safety backup, rename the live db aside, swap, re-check, roll back with
+  exit 4) and `run` (supercronic on `BACKUP_SCHEDULE`, `@daily`: create + retention of the
+  flat `BACKUP_LOCATION` to the newest untagged archive per day/ISO week/month, 7/4/6;
+  tagged ones are never deleted). Old backups (`tierlistfm-*.sql.gz`, the retired
+  postgres-backup-local `last/ daily/ weekly/ monthly/yt-*.sql.gz`) list and restore as
+  format 0. `scripts/backup.sh [--tag]` = `backup create`; `scripts/restore.sh
+  [name|latest] [--yes]` = contract section 5 (verify, ask, stop `backup.stop`, `backup
+  restore`, start again). Shared bits in `scripts/common.sh`: they and
   `deploy.sh` honour `COMPOSE_PROJECT_NAME` (old: `TIERLISTFM_PROJECT`), `COMPOSE_FILE`,
-  `COMPOSE_ENV_FILES`, so hl can drive them. `scripts/deploy.sh` runs `backup.sh` before
-  deploying when `db` is up, builds with the `BASE_PATH` Compose resolves and checks the
-  bundle the new frontend container's own nginx serves (works behind a proxy too). `.env` is never in a backup.
+  `COMPOSE_ENV_FILES`, so hl can drive them. `scripts/deploy.sh` builds the backup image
+  and runs `backup.sh` before deploying when `db` is up, builds with the `BASE_PATH`
+  Compose resolves and checks the bundle the new frontend container's own nginx serves
+  (works behind a proxy too). `.env` is never in a backup.
   Use these instead of hand-made CSV/pg_dump copies before a schema reset.
 
 - **Speed rules** (the user asked for a fast end-to-end experience): nginx and

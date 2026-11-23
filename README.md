@@ -193,27 +193,49 @@ needed in `.env` (`VITE_API_BASE` is ignored by the Docker build).
 ### Backups and restore
 
 The database is Tierlist.fm's whole state (there are no uploaded files), so a backup is
-one file: a gzipped plain-SQL `pg_dump`, `tierlistfm-YYYYmmdd-HHMMSS.sql.gz`. The `backup`
-service takes one every night into `./backups/` (or `BACKUP_LOCATION`; `BACKUP_SCHEDULE`,
-`TZ`) under `last/`, `daily/`, `weekly/` and `monthly/`, keeping 7 daily, 4 weekly and 6
-monthly (`BACKUP_KEEP_DAYS` / `_WEEKS` / `_MONTHS`). Create the folder yourself before the
-first start (`mkdir -p backups` - one Docker creates is root's) and set `PUID` / `PGID` so
-the files are yours. Copy that folder to another disk or machine now and then.
+one archive, `tierlist.fm-YYYYmmdd-HHMMSS.tar.gz`: a plain-SQL `pg_dump` (`db.sql`) and a
+`backup-info.txt` manifest (format, app version, Flyway schema version, checksums). The
+`backup` service (the app's own small image in `backup/`) takes one every night into
+`./backups/` (or `BACKUP_LOCATION`; `BACKUP_SCHEDULE`, `TZ`) and thins that folder to the
+newest backup per day for 7 days, per week for 4 weeks and per month for 6 months
+(`BACKUP_KEEP_DAYS` / `_WEEKS` / `_MONTHS`). Tagged backups
+(`tierlist.fm-<tag>-...`, including the `pre-restore` safety copies) are never thinned out.
+Create the folder yourself before the first start (`mkdir -p backups` - one Docker creates
+is root's) and set `PUID` / `PGID` so the files are yours. Copy that folder to another disk
+or machine now and then.
 
 ```bash
-scripts/backup.sh                     # take one now, while it runs; prints the file's path
+scripts/backup.sh                     # take one now, while it runs; prints its name
+scripts/backup.sh --tag before-upgrade   # a tagged one, kept until you delete it
 scripts/restore.sh                    # restore the newest backup (asks first)
 scripts/restore.sh --list             # every backup, newest first
-scripts/restore.sh backups/daily/yt-20261011.sql.gz --yes   # an older one, without asking
+scripts/restore.sh tierlist.fm-20261121-030000.tar.gz --yes   # an older one, without asking
 ```
 
-`restore.sh` shows what's in the file and asks (`--yes` skips that), loads it into a fresh
-database next to the live one - a broken file changes nothing - then stops the backend
-and the backup service, takes a safety backup of the current data
-(`tierlistfm-pre-restore-<time>.sql.gz`, which `latest` never picks; restore it to undo),
-swaps the new database in, starts them again and checks every table has the rows the file
-has. Restarting the backend logs everyone out. `scripts/deploy.sh` takes a backup before
-every deploy.
+`restore.sh` checks the backup first by loading it into a scratch database (a broken file
+changes nothing) and asks (`--yes` skips that), then stops the backend; the backup service
+takes a safety backup of the current data (`tierlist.fm-pre-restore-<time>.tar.gz`, which
+`latest` never picks; restore it to undo), swaps the restored database in and checks every
+table has the rows the backup has - on a failure the old database is put back. Then the
+backend starts again. Restarting the backend logs everyone out. `scripts/deploy.sh` takes
+a backup before every deploy.
+
+Backups from before this format - `tierlistfm-*.sql.gz` from an older `scripts/backup.sh`
+and the old backup service's `last/`, `daily/`, `weekly/` and `monthly/` folders - still
+show in the list and restore the same way (`scripts/restore.sh daily/yt-20261011.sql.gz`).
+Nothing deletes them; remove them yourself once you no longer need them.
+
+The same commands without the scripts (the backup service follows a small
+[backup contract](https://github.com/DeM-Conve/project__hl/blob/main/docs/backup-contract.md)):
+
+```bash
+docker compose run --rm --no-deps backup backup create [--tag <tag>]   # prints the name
+docker compose run --rm --no-deps backup backup list      # name, size, created (UTC), tag
+docker compose run --rm --no-deps backup backup verify <name>
+docker compose stop backend
+docker compose run --rm --no-deps backup backup restore <name|latest>
+docker compose start backend
+```
 
 **Not in a backup: `.env`** - your Google client secret and database password. Keep a copy
 of it somewhere safe (a password manager) yourself.

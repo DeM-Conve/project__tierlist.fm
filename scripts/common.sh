@@ -15,9 +15,6 @@ if [ -z "${COMPOSE_PROJECT_NAME:-}" ] && [ -n "${TIERLISTFM_PROJECT:-}" ]; then
   export COMPOSE_PROJECT_NAME="$TIERLISTFM_PROJECT"
 fi
 
-# The file names start with this, whatever the project is called.
-APP=tierlistfm
-
 compose=(docker compose)
 if [ -z "${COMPOSE_FILE:-}" ]; then
   compose+=(-f docker-compose.yml)
@@ -60,4 +57,16 @@ db_psql() {
   local db="${1:-}"
   "${compose[@]}" exec -T -e PGDB="$db" -e PGOPTIONS='-c client_min_messages=warning' db sh -c \
     'psql -X -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "${PGDB:-$POSTGRES_DB}" "$@"' sh "${@:2}"
+}
+
+# The `backup` command of the backup service (backup contract v1), in a one-off
+# container next to the running app: backup_cmd create|list|verify|restore ...
+# Its stdout is the command's result; progress goes to stderr.
+backup_cmd() { "${compose[@]}" run --rm --no-deps -T backup backup "$@"; }
+
+# The services a restore stops (the backup service's `backup.stop` label).
+stop_services() {
+  local s
+  s="$("${compose[@]}" config 2>/dev/null | sed -n 's/^ *backup\.stop: *//p' | head -1 | tr -d "\"'")"
+  echo "${s:-backend}" | tr ',' ' '
 }
