@@ -1,0 +1,356 @@
+#!/usr/bin/env bash
+# Tierlist.fm backups, backup contract v1 (one archive per backup, flat folder).
+#
+#   backup create [--tag <tag>]   take a backup now; prints the archive's name
+#   backup list                   name<TAB>size_bytes<TAB>created_utc<TAB>tag, newest first
+#   backup verify <name>          check an archive and load it into a scratch database
+#   backup restore <name|latest>  verify, safety backup (tag pre-restore), swap it in
+#   backup run                    the scheduler: create + retention on BACKUP_SCHEDULE
+#
+# An archive is <BACKUP_DIR>/tierlist.fm-[<tag>-]YYYYmmdd-HHMMSS.tar.gz holding
+# backup-info.txt (the manifest) and db.sql (plain pg_dump --no-owner --no-privileges).
+# Older backups (*.sql.gz from scripts/backup.sh or postgres-backup-local, also under
+# last/ daily/ weekly/ monthly/) still list, verify and restore, as format 0.
+#
+# Connects with the libpq variables PGHOST, PGPORT, PGUSER, PGPASSWORD and PGDATABASE.
+# Settings: BACKUP_SCHEDULE (@daily), BACKUP_KEEP_DAYS (7), BACKUP_KEEP_WEEKS (4),
+# BACKUP_KEEP_MONTHS (6), TZ, APP_VERSION. Messages go to stderr; stdout carries
+# only the results above. Exit codes: 0 ok, 1 failed, 2 usage, 3 verify failed
+# (nothing changed), 4 restore failed and was rolled back.
+set -euo pipefail
+
+APP=tierlist.fm
+FORMAT=1
+DIR="${BACKUP_DIR:-/backups}"
+DB="${PGDATABASE:-yt}"
+MARKER='PostgreSQL database dump complete'
+NAME_RE="^${APP//./\\.}-(([a-z0-9-]+)-)?([0-9]{8})-([0-9]{6})\\.tar\\.gz$"
+
+log() { echo "$*" >&2; }
+die() { local code="$1"; shift; echo "backup: $*" >&2; exit "$code"; }
+usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//' >&2; exit "${1:-2}"; }
+
+psql_() { PGOPTIONS='-c client_min_messages=warning' psql -X -q -v ON_ERROR_STOP=1 "$@"; }
+sql_ident() { printf '"%s"' "${1//\"/\"\"}"; }
+sql_lit() { printf "'%s'" "${1//\'/\'\'}"; }
+
+wait_db() {
+  local i
+  for i in $(seq 1 30); do
+    pg_isready -q -d postgres && return 0
+    sleep 1
+  done
+  die 1 "the database at ${PGHOST:-localhost} is not reachable - is the db service running?"
+}
+
+WORK=""
+cleanup_work() { [ -z "$WORK" ] || rm -rf "$WORK"; }
+trap cleanup_work EXIT
+workdir() { [ -n "$WORK" ] || WORK="$(mktemp -d)"; }
+
+# --- create ---------------------------------------------------------------------------
+
+do_create() { # $1 = tag (may be empty); prints the archive's name
+  local tag="$1" stamp name tmp out schema ver
+  wait_db
+  mkdir -p "$DIR"
+  [ -w "$DIR" ] || die 1 "$DIR is not writable by uid $(id -u) - set PUID/PGID to the folder's owner"
+  while :; do
+    stamp="$(date +%Y%m%d-%H%M%S)"
+    name="$APP-${tag:+$tag-}$stamp.tar.gz"
+    [ -e "$DIR/$name" ] || break
+    sleep 1
+  done
+  workdir
+  out="$WORK/create"
+  mkdir -p "$out"
+  log "==> Dumping database '$DB' to $name"
+  pg_dump --no-owner --no-privileges -d "$DB" -f "$out/db.sql" \
+    || die 1 "pg_dump failed"
+  tail -n 5 "$out/db.sql" | grep -q "$MARKER" || die 1 "the dump looks incomplete - not keeping it"
+  schema="$(psql_ -d "$DB" -At -c "SELECT version FROM flyway_schema_history WHERE success AND version IS NOT NULL ORDER BY installed_rank DESC LIMIT 1" 2>/dev/null || true)"
+  ver="${APP_VERSION:-unknown}"
+  {
+    echo "format=$FORMAT"
+    echo "app=$APP"
+    echo "app_version=${ver:-unknown}"
+    echo "created=$(date +%Y-%m-%dT%H:%M:%S%:z)"
+    echo "db=postgres"
+    echo "schema_version=${schema:-unknown}"
+    echo "tag=$tag"
+    echo "sha256.db.sql=$(sha256sum "$out/db.sql" | cut -d' ' -f1)"
+  } > "$out/backup-info.txt"
+  tmp="$DIR/.$name.partial"
+  tar -C "$out" -czf "$tmp" backup-info.txt db.sql || { rm -f "$tmp"; die 1 "writing the archive failed"; }
+  mv "$tmp" "$DIR/$name"
+  rm -rf "$out"
+  log "==> Backup done: $name ($(du -h "$DIR/$name" | cut -f1))"
+  echo "$name"
+}
+
+cmd_create() {
+  local tag=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --tag) [ $# -ge 2 ] || usage; tag="$2"; shift 2 ;;
+      --tag=*) tag="${1#--tag=}"; shift ;;
+      -h|--help) usage 0 ;;
+      *) log "backup create: unknown argument $1"; usage ;;
+    esac
+  done
+  if [ -n "$tag" ]; then
+    [[ "$tag" =~ ^[a-z0-9-]+$ ]] || die 2 "a tag is lowercase letters, digits and dashes: '$tag'"
+    [ "$tag" != pre-restore ] || die 2 "the tag pre-restore is reserved for restore's safety backup"
+  fi
+  do_create "$tag"
+}
+
+# --- list -----------------------------------------------------------------------------
+
+# epoch of a local "YYYYmmdd" "HHMMSS" in TZ
+stamp_epoch() { date -d "${1:0:4}-${1:4:2}-${1:6:2} ${2:0:2}:${2:2:2}:${2:4:2}" +%s; }
+utc() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
+
+# Rows: "<epoch>\t<name>\t<size>\t<created_utc>\t<tag>". Contract archives first, then old.
+list_contract() {
+  local f name
+  [ -d "$DIR" ] || return 0
+  for f in "$DIR"/"$APP"-*.tar.gz; do
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    name="${f##*/}"
+    [[ "$name" =~ $NAME_RE ]] || continue
+    local e; e="$(stamp_epoch "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}")"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$e" "$name" "$(stat -c %s "$f")" "$(utc "$e")" "${BASH_REMATCH[2]}"
+  done | sort -t$'\t' -k1,1nr -k2,2r
+}
+list_old() {
+  local f rel name e tag
+  [ -d "$DIR" ] || return 0
+  for f in "$DIR"/*.sql.gz "$DIR"/{last,daily,weekly,monthly}/*.sql.gz; do
+    [ -f "$f" ] && [ ! -L "$f" ] || continue   # skips the old service's *-latest symlinks
+    rel="${f#"$DIR"/}"
+    name="${rel##*/}"
+    tag=""
+    if [[ "$name" =~ -([0-9]{8})-([0-9]{6})\.sql\.gz$ ]]; then
+      e="$(stamp_epoch "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}")"
+    elif [[ "$rel" =~ ^daily/.*-([0-9]{8})\.sql\.gz$ ]]; then
+      e="$(stamp_epoch "${BASH_REMATCH[1]}" 000000)"
+    else
+      e="$(stat -c %Y "$DIR/$rel")"
+    fi
+    [[ "$name" == *-pre-restore-* ]] && tag=pre-restore
+    printf '%s\t%s\t%s\t%s\t%s\n' "$e" "$rel" "$(stat -c %s "$DIR/$rel")" "$(utc "$e")" "$tag"
+  done | sort -t$'\t' -k1,1nr -k2,2r
+}
+list_all() { list_contract; list_old; }
+
+cmd_list() {
+  [ $# -eq 0 ] || usage
+  list_all | cut -f2-
+}
+
+# --- reading an archive -----------------------------------------------------------------
+
+# Resolves a name (relative to BACKUP_DIR) or "latest" to a name; dies 2 on a bad name.
+resolve() {
+  local n="$1"
+  if [ "$n" = latest ]; then
+    n="$(list_all | awk -F'\t' '$5 != "pre-restore" { print $2; exit }')"
+    [ -n "$n" ] || die 1 "no backups in $DIR"
+    echo "$n"; return
+  fi
+  n="${n#"$DIR"/}"
+  case "$n" in /*|*..*|"") die 2 "give the archive's name relative to the backup folder: '$1'" ;; esac
+  [ -f "$DIR/$n" ] || die 1 "no such backup: $n (see: backup list)"
+  echo "$n"
+}
+
+manifest_get() { sed -n "s/^$1=//p" "$2" | head -1; }
+
+# Unpacks/decompresses $1 into $WORK/<sub>/db.sql and checks it; sets SQL_FILE, A_FORMAT.
+# Fails with exit 3 if the archive is bad.
+unpack() {
+  local name="$1" sub="$2" d f line path sum want got fmt app
+  workdir
+  d="$WORK/$sub"; rm -rf "$d"; mkdir -p "$d"
+  case "$name" in
+    *.tar.gz)
+      tar -xzf "$DIR/$name" -C "$d" --no-same-owner 2>/dev/null || die 3 "$name is not a readable .tar.gz (damaged or cut short?)"
+      f="$d/backup-info.txt"
+      [ -f "$f" ] || die 3 "$name has no backup-info.txt"
+      fmt="$(manifest_get format "$f")"; app="$(manifest_get app "$f")"
+      [[ "$fmt" =~ ^[0-9]+$ ]] || die 3 "$name: bad format '$fmt' in backup-info.txt"
+      [ "$app" = "$APP" ] || die 3 "$name is a backup of '$app', not $APP"
+      [ "$fmt" -le "$FORMAT" ] || die 3 "$name has format $fmt; this version understands up to $FORMAT - update the app first"
+      [ "$(manifest_get db "$f")" = postgres ] || die 3 "$name: db is not postgres"
+      grep -q '^sha256\.db\.sql=' "$f" || die 3 "$name: no checksum for db.sql"
+      while IFS= read -r line; do
+        path="${line%%=*}"; path="${path#sha256.}"; want="${line#*=}"
+        case "$path" in */*|..*|"") die 3 "$name: bad path '$path' in backup-info.txt" ;; esac
+        [ -f "$d/$path" ] || die 3 "$name: $path is missing"
+        got="$(sha256sum "$d/$path" | cut -d' ' -f1)"
+        [ "$got" = "$want" ] || die 3 "$name: $path does not match its checksum"
+      done < <(grep '^sha256\.' "$f")
+      A_FORMAT="$fmt"
+      ;;
+    *.sql.gz)
+      gzip -dc "$DIR/$name" > "$d/db.sql" 2>/dev/null || die 3 "$name is not a valid .gz file (damaged or cut short?)"
+      A_FORMAT=0
+      ;;
+    *) die 3 "$name: unknown backup type (want .tar.gz or an older .sql.gz)" ;;
+  esac
+  SQL_FILE="$d/db.sql"
+  tail -n 5 "$SQL_FILE" | grep -q "$MARKER" || die 3 "$name is incomplete (no end-of-dump marker)"
+  # Rows per table in the dump: "<table>\t<rows>" (COPY blocks, one line per row).
+  awk '/^COPY .* FROM stdin;$/ { t = substr($0, 6); sub(/ \(.*\) FROM stdin;$/, "", t)
+                                 sub(/ FROM stdin;$/, "", t); n = 0; inside = 1; next }
+       inside && $0 == "\\." { print t "\t" n; inside = 0; next }
+       inside { n++ }' "$SQL_FILE" > "$d/expected"
+  [ -s "$d/expected" ] || die 3 "$name holds no tables - is it a $APP backup?"
+  EXPECTED="$d/expected"
+}
+
+drop_db() { psql_ -d postgres -c "DROP DATABASE IF EXISTS $(sql_ident "$1") WITH (FORCE)" >/dev/null; }
+db_exists() { [ "$(psql_ -d postgres -At -c "SELECT 1 FROM pg_database WHERE datname = $(sql_lit "$1")")" = 1 ]; }
+
+# Loads SQL_FILE into a new database $1 (replacing one of that name).
+load_into() {
+  drop_db "$1"
+  psql_ -d postgres -c "CREATE DATABASE $(sql_ident "$1")" >/dev/null
+  psql_ -d "$1" --single-transaction -f "$SQL_FILE" >/dev/null
+}
+
+# Every table in database $1 has the rows EXPECTED says.
+rows_match() {
+  local q actual bad=0 t want got
+  local i=0
+  # One "<line number> <count>" row per table; the names stay as pg_dump quoted them.
+  q="$(awk -F'\t' '{ printf "%sSELECT %d, count(*) FROM %s", (NR > 1 ? " UNION ALL " : ""), NR, $1 }' "$EXPECTED")"
+  actual="$(psql_ -d "$1" -At -F' ' -c "$q")" || return 1
+  while IFS=$'\t' read -r t want; do
+    i=$((i + 1))
+    got="$(awk -v i="$i" '$1 == i { print $2 }' <<<"$actual")"
+    if [ "$got" != "$want" ]; then
+      log "   $t: $want rows in the backup, ${got:-?} in the database"; bad=1
+    fi
+  done < "$EXPECTED"
+  [ "$bad" = 0 ]
+}
+
+# Full check of $1, leaving it loaded in database $2 (the caller drops or uses it).
+check_into() {
+  local name="$1" target="$2"
+  unpack "$name" check
+  log "==> Loading $name into a scratch database to check it"
+  load_into "$target" || { drop_db "$target" || true; die 3 "$name does not load into Postgres"; }
+  rows_match "$target" || { drop_db "$target" || true; die 3 "$name: the loaded tables don't match the dump"; }
+}
+
+cmd_verify() {
+  [ $# -eq 1 ] || usage
+  local name scratch
+  name="$(resolve "$1")"
+  wait_db
+  scratch="${DB}_verify"
+  check_into "$name" "$scratch"
+  drop_db "$scratch"
+  log "==> $name is good (format $A_FORMAT, $(wc -l < "$EXPECTED") tables)"
+}
+
+# --- restore ------------------------------------------------------------------------------
+
+terminate() { psql_ -d postgres -At -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $(sql_lit "$1") AND pid <> pg_backend_pid()" >/dev/null; }
+
+cmd_restore() {
+  [ $# -eq 1 ] || usage
+  local name new old safety
+  name="$(resolve "$1")"
+  wait_db
+  new="${DB}_restoring"
+  old="${DB}_before_restore"
+  check_into "$name" "$new"
+  log "==> Safety backup of the current data"
+  if db_exists "$DB"; then
+    safety="$(do_create pre-restore)" || { drop_db "$new" || true; die 1 "the safety backup failed - nothing was changed"; }
+  else
+    die 1 "database '$DB' does not exist - nothing to restore over"
+  fi
+  log "==> Swapping the restored database in (the old one is kept until the new one checks out)"
+  drop_db "$old"
+  terminate "$DB"
+  if ! psql_ -d postgres -c "ALTER DATABASE $(sql_ident "$DB") RENAME TO $(sql_ident "$old")" >/dev/null; then
+    drop_db "$new" || true
+    die 1 "could not move the current database aside (is something still connected?) - nothing was changed"
+  fi
+  if psql_ -d postgres -c "ALTER DATABASE $(sql_ident "$new") RENAME TO $(sql_ident "$DB")" >/dev/null \
+     && rows_match "$DB"; then
+    drop_db "$old"
+    log "==> Restored $name (format $A_FORMAT). Undo with: backup restore $safety"
+    echo "$safety"
+    return 0
+  fi
+  log "!! The restored database did not check out - rolling back"
+  if db_exists "$DB"; then
+    terminate "$DB"; drop_db "$DB" || true
+  fi
+  psql_ -d postgres -c "ALTER DATABASE $(sql_ident "$old") RENAME TO $(sql_ident "$DB")" >/dev/null \
+    || die 1 "ROLLBACK FAILED: the old data is in database '$old'; the safety backup is $safety"
+  drop_db "$new" || true
+  log "==> Rolled back: the old data is in place (safety backup: $safety)"
+  echo "$safety"
+  exit 4
+}
+
+# --- retention and the scheduler -----------------------------------------------------------
+
+# Keeps the newest untagged archive per day / ISO week / month for the newest
+# BACKUP_KEEP_DAYS days, _WEEKS weeks and _MONTHS months that have backups.
+# Tagged archives and older-format files are never deleted.
+retention() {
+  local kd="${BACKUP_KEEP_DAYS:-7}" kw="${BACKUP_KEEP_WEEKS:-4}" km="${BACKUP_KEEP_MONTHS:-6}"
+  local e name tag d w m keep nd=0 nw=0 nm=0
+  local -A seen_d=() seen_w=() seen_m=()
+  while IFS=$'\t' read -r e name _ _ tag; do
+    [ -z "$tag" ] || continue
+    d="$(date -d "@$e" +%Y-%m-%d)"; w="$(date -d "@$e" +%G-%V)"; m="$(date -d "@$e" +%Y-%m)"
+    keep=false
+    if [ -z "${seen_d[$d]:-}" ] && [ "$nd" -lt "$kd" ]; then seen_d[$d]=1; nd=$((nd + 1)); keep=true; fi
+    if [ -z "${seen_w[$w]:-}" ] && [ "$nw" -lt "$kw" ]; then seen_w[$w]=1; nw=$((nw + 1)); keep=true; fi
+    if [ -z "${seen_m[$m]:-}" ] && [ "$nm" -lt "$km" ]; then seen_m[$m]=1; nm=$((nm + 1)); keep=true; fi
+    # A day/week/month already has its newest: an older one in it is not kept for it.
+    seen_d[$d]=1; seen_w[$w]=1; seen_m[$m]=1
+    if ! $keep; then
+      log "==> Retention: deleting $name"
+      rm -f "$DIR/$name"
+    fi
+  done < <(list_contract)
+}
+
+cmd_run() {
+  [ $# -eq 0 ] || usage
+  local schedule="${BACKUP_SCHEDULE:-@daily}" tab
+  workdir
+  tab="$WORK/crontab"
+  echo "$schedule backup scheduled" > "$tab"
+  log "==> $APP backups: '$schedule' into $DIR (keep ${BACKUP_KEEP_DAYS:-7} daily, ${BACKUP_KEEP_WEEKS:-4} weekly, ${BACKUP_KEEP_MONTHS:-6} monthly)"
+  exec supercronic -passthrough-logs "$tab"
+}
+
+# What the schedule runs: create, then retention.
+cmd_scheduled() {
+  do_create "" >/dev/null
+  retention
+}
+
+[ $# -ge 1 ] || usage
+cmd="$1"; shift
+case "$cmd" in
+  create) cmd_create "$@" ;;
+  list) cmd_list "$@" ;;
+  verify) cmd_verify "$@" ;;
+  restore) cmd_restore "$@" ;;
+  run) cmd_run "$@" ;;
+  scheduled) cmd_scheduled "$@" ;;
+  -h|--help|help) usage 0 ;;
+  *) log "backup: unknown command '$cmd'"; usage ;;
+esac

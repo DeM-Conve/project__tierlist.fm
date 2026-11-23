@@ -68,32 +68,37 @@ services:
       backend:
         condition: service_healthy
 
-  # Scheduled backups of the db (prodrigestivill/postgres-backup-local): a
-  # gzipped plain-SQL pg_dump on BACKUP_SCHEDULE (default every night) into
-  # BACKUP_LOCATION (default ./backups, gitignored) - last/, daily/, weekly/,
-  # monthly/ - keeping 7 daily, 4 weekly and 6 monthly. The database is the
-  # app's whole state, so one dump is a full backup. Take one now with
-  # scripts/backup.sh; restore with scripts/restore.sh [file|latest].
+  # Backups (backup contract v1, see README "Backups and restore"): the app's own
+  # small image (backup/) - pg_dump + supercronic. It takes one on BACKUP_SCHEDULE
+  # (default every night) into BACKUP_LOCATION (default ./backups, gitignored) as
+  # tierlist.fm-YYYYmmdd-HHMMSS.tar.gz, keeping the newest per day / week / month
+  # (7 / 4 / 6). The database is the app's whole state, so one dump is a full backup.
+  # By hand: docker compose run --rm --no-deps backup backup create|list|verify|restore
+  # (or scripts/backup.sh, scripts/restore.sh [name|latest]).
   backup:
-    image: prodrigestivill/postgres-backup-local:17
+    build: ./backup
     restart: unless-stopped
-    # Runs as you, so the dumps are yours (set PUID/PGID in .env to `id -u` / `id -g`).
+    labels:
+      backup.contract: "1"
+      # Stopped during a restore (the db stays up).
+      backup.stop: "backend"
+    # Runs as you, so the backups are yours (set PUID/PGID in .env to `id -u` / `id -g`).
     user: "${PUID:-${BACKUP_UID:-1000}}:${PGID:-${BACKUP_GID:-1000}}"
     environment:
-      POSTGRES_HOST: db
-      POSTGRES_DB: ${DB_DATABASE_NAME:-${POSTGRES_DB:-yt}}
-      POSTGRES_USER: ${DB_USERNAME:-${POSTGRES_USER:-yt}}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-${POSTGRES_PASSWORD:-yt}}
-      POSTGRES_EXTRA_OPTS: -Z6 --no-owner --no-privileges
-      SCHEDULE: ${BACKUP_SCHEDULE:-@daily}
+      PGHOST: db
+      PGDATABASE: ${DB_DATABASE_NAME:-${POSTGRES_DB:-yt}}
+      PGUSER: ${DB_USERNAME:-${POSTGRES_USER:-yt}}
+      PGPASSWORD: ${DB_PASSWORD:-${POSTGRES_PASSWORD:-yt}}
+      BACKUP_SCHEDULE: ${BACKUP_SCHEDULE:-@daily}
       BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-7}
       BACKUP_KEEP_WEEKS: ${BACKUP_KEEP_WEEKS:-4}
       BACKUP_KEEP_MONTHS: ${BACKUP_KEEP_MONTHS:-6}
+      APP_VERSION: ${APP_VERSION:-}
       TZ: ${TZ:-UTC}
     volumes:
       - ${BACKUP_LOCATION:-./backups}:/backups
     healthcheck:
-      test: ["CMD-SHELL", "curl -fs http://localhost:8080/ || exit 1"]
+      test: ["CMD-SHELL", "pgrep supercronic >/dev/null || exit 1"]
       interval: 30s
       timeout: 3s
       retries: 3
