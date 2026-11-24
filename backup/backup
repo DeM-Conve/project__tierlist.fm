@@ -17,6 +17,8 @@
 # BACKUP_KEEP_MONTHS (6), TZ, APP_VERSION. Messages go to stderr; stdout carries
 # only the results above. Exit codes: 0 ok, 1 failed, 2 usage, 3 verify failed
 # (nothing changed), 4 restore failed and was rolled back.
+# create, the scheduled create + retention and restore take <BACKUP_DIR>/.backup.lock
+# (flock) and wait for each other, so they never run at the same time.
 set -euo pipefail
 
 APP=tierlist.fm
@@ -47,6 +49,15 @@ WORK=""
 cleanup_work() { [ -z "$WORK" ] || rm -rf "$WORK"; }
 trap cleanup_work EXIT
 workdir() { [ -n "$WORK" ] || WORK="$(mktemp -d)"; }
+
+# One create, retention or restore at a time: the scheduler and a one-off container
+# share the backup folder. Waits for the lock; it is released when the process exits.
+lock() {
+  mkdir -p "$DIR"
+  [ -w "$DIR" ] || die 1 "$DIR is not writable by uid $(id -u) - set PUID/PGID to the folder's owner"
+  exec 9>>"$DIR/.backup.lock"
+  flock 9 || die 1 "could not lock $DIR/.backup.lock"
+}
 
 # --- create ---------------------------------------------------------------------------
 
@@ -102,6 +113,7 @@ cmd_create() {
     [[ "$tag" =~ ^[a-z0-9-]+$ ]] || die 2 "a tag is lowercase letters, digits and dashes: '$tag'"
     [ "$tag" != pre-restore ] || die 2 "the tag pre-restore is reserved for restore's safety backup"
   fi
+  lock
   do_create "$tag"
 }
 
@@ -264,6 +276,7 @@ terminate() { psql_ -d postgres -At -c "SELECT pg_terminate_backend(pid) FROM pg
 cmd_restore() {
   [ $# -eq 1 ] || usage
   local name new old safety
+  lock
   name="$(resolve "$1")"
   wait_db
   new="${DB}_restoring"
@@ -338,6 +351,7 @@ cmd_run() {
 
 # What the schedule runs: create, then retention.
 cmd_scheduled() {
+  lock
   do_create "" >/dev/null
   retention
 }

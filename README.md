@@ -200,6 +200,8 @@ one archive, `tierlist.fm-YYYYmmdd-HHMMSS.tar.gz`: a plain-SQL `pg_dump` (`db.sq
 newest backup per day for 7 days, per week for 4 weeks and per month for 6 months
 (`BACKUP_KEEP_DAYS` / `_WEEKS` / `_MONTHS`). Tagged backups
 (`tierlist.fm-<tag>-...`, including the `pre-restore` safety copies) are never thinned out.
+A backup, the thinning and a restore never run at the same time: each waits for the
+others (`.backup.lock` in the backups folder).
 Create the folder yourself before the first start (`mkdir -p backups` - one Docker creates
 is root's) and set `PUID` / `PGID` so the files are yours. Copy that folder to another disk
 or machine now and then.
