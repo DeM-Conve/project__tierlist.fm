@@ -177,7 +177,7 @@ ranking without re-entering everything somewhere else.
 ### R16. Self-hostable by others
 
 - One `.env` (documented in `.env.example`) configures everything; one published port;
-  works at a root URL or under a sub-path behind any reverse proxy; nightly backups and
+  works at a root URL or under a sub-path behind any reverse proxy; hourly backups and
   a checked restore; migrations run on start; old `.env` names keep working.
 - The user's call: no homelab- or proxy-specific config in this repo.
 - Installable as a desktop app (PWA).
