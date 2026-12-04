@@ -16,7 +16,7 @@ browser ── one origin ──► frontend container (nginx)
                               backend container (Spring Boot, in-memory session)
                                 ├─ YouTube Data API v3  (the user's own OAuth token)
                                 └─ Postgres 17 (db container) - settings + duel history
-                              backup container - nightly pg_dump of db
+                              backup container - hourly pg_dump of db
 ```
 
 - **YouTube is the source of truth for what's in each tier.** A tier *is* a YouTube
@@ -228,7 +228,7 @@ What is **not** in Postgres: playlist contents (YouTube), OAuth tokens and sessi
 
 `docker-compose.yml` (project name `tierlistfm`): `db` (postgres:17-alpine, data in
 the `pgdata` volume or `DB_DATA_LOCATION`), `backend` (no host port), `frontend` (nginx,
-the only published port, `TIERLIST_PORT`), `backup` (the app's own image in `backup/`: nightly `pg_dump` archives and the `backup` command, see README "Backups and restore"). Every value
+the only published port, `TIERLIST_PORT`), `backup` (the app's own image in `backup/`: hourly `pg_dump` archives and the `backup` command, see README "Backups and restore"). Every value
 comes from `.env` (documented in `.env.example`); self-host steps, reverse-proxy and
 sub-path setup are in the README. `docker-compose.dev.yml` mounts the source for live
 reload and also publishes the backend on `48123`.

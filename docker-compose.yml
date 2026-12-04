@@ -70,9 +70,10 @@ services:
 
   # Backups (backup contract v1, see README "Backups and restore"): the app's own
   # small image (backup/) - pg_dump + supercronic. It takes one on BACKUP_SCHEDULE
-  # (default every night) into BACKUP_LOCATION (default ./backups, gitignored) as
-  # tierlist.fm-YYYYmmdd-HHMMSS.tar.gz, keeping the newest per day / week / month
-  # (7 / 4 / 6). The database is the app's whole state, so one dump is a full backup.
+  # (default every hour) into BACKUP_LOCATION (default ./backups, gitignored; any
+  # folder works, e.g. an external drive or a synced folder) as
+  # tierlist.fm-YYYYmmdd-HHMMSS.tar.gz (mode 0600), keeping the newest per day / week /
+  # month (7 / 4 / 6), so hourly runs don't pile up. The database is the app's whole state, so one dump is a full backup.
   # By hand: docker compose run --rm --no-deps backup backup create|list|verify|restore
   # (or scripts/backup.sh, scripts/restore.sh [name|latest]).
   backup:
@@ -89,7 +90,7 @@ services:
       PGDATABASE: ${DB_DATABASE_NAME:-${POSTGRES_DB:-yt}}
       PGUSER: ${DB_USERNAME:-${POSTGRES_USER:-yt}}
       PGPASSWORD: ${DB_PASSWORD:-${POSTGRES_PASSWORD:-yt}}
-      BACKUP_SCHEDULE: ${BACKUP_SCHEDULE:-@daily}
+      BACKUP_SCHEDULE: ${BACKUP_SCHEDULE:-@hourly}
       BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-7}
       BACKUP_KEEP_WEEKS: ${BACKUP_KEEP_WEEKS:-4}
       BACKUP_KEEP_MONTHS: ${BACKUP_KEEP_MONTHS:-6}

@@ -13,7 +13,7 @@
 # last/ daily/ weekly/ monthly/) still list, verify and restore, as format 0.
 #
 # Connects with the libpq variables PGHOST, PGPORT, PGUSER, PGPASSWORD and PGDATABASE.
-# Settings: BACKUP_SCHEDULE (@daily), BACKUP_KEEP_DAYS (7), BACKUP_KEEP_WEEKS (4),
+# Settings: BACKUP_SCHEDULE (@hourly), BACKUP_KEEP_DAYS (7), BACKUP_KEEP_WEEKS (4),
 # BACKUP_KEEP_MONTHS (6), TZ, APP_VERSION. Messages go to stderr; stdout carries
 # only the results above. Exit codes: 0 ok, 1 failed, 2 usage, 3 verify failed
 # (nothing changed), 4 restore failed and was rolled back.
@@ -75,6 +75,7 @@ do_create() { # $1 = tag (may be empty); prints the archive's name
   workdir
   out="$WORK/create"
   mkdir -p "$out"
+  umask 077
   log "==> Dumping database '$DB' to $name"
   pg_dump --no-owner --no-privileges -d "$DB" -f "$out/db.sql" \
     || die 1 "pg_dump failed"
@@ -92,8 +93,9 @@ do_create() { # $1 = tag (may be empty); prints the archive's name
     echo "sha256.db.sql=$(sha256sum "$out/db.sql" | cut -d' ' -f1)"
   } > "$out/backup-info.txt"
   tmp="$DIR/.$name.partial"
-  tar -C "$out" -czf "$tmp" backup-info.txt db.sql || { rm -f "$tmp"; die 1 "writing the archive failed"; }
-  mv "$tmp" "$DIR/$name"
+  tar -C "$out" -czf "$tmp" backup-info.txt db.sql && gzip -t "$tmp" && sync -f "$tmp" \
+    || { rm -f "$tmp"; die 1 "could not write $DIR/$name"; }
+  mv "$tmp" "$DIR/$name" || { rm -f "$tmp"; die 1 "could not write $DIR/$name"; }
   rm -rf "$out"
   log "==> Backup done: $name ($(du -h "$DIR/$name" | cut -f1))"
   echo "$name"
@@ -185,6 +187,7 @@ unpack() {
   local name="$1" sub="$2" d f line path want got fmt app
   workdir
   d="$WORK/$sub"; rm -rf "$d"; mkdir -p "$d"
+  [ -r "$DIR/$name" ] || die 1 "$name is not readable by uid $(id -u) - fix its owner or PUID"
   case "$name" in
     *.tar.gz)
       tar -xzf "$DIR/$name" -C "$d" --no-same-owner 2>/dev/null || die 3 "$name is not a readable .tar.gz (damaged or cut short?)"
@@ -341,7 +344,7 @@ retention() {
 
 cmd_run() {
   [ $# -eq 0 ] || usage
-  local schedule="${BACKUP_SCHEDULE:-@daily}" tab
+  local schedule="${BACKUP_SCHEDULE:-@hourly}" tab
   workdir
   tab="$WORK/crontab"
   echo "$schedule backup scheduled" > "$tab"
