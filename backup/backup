@@ -6,15 +6,17 @@
 #   backup verify <name>          check an archive and load it into a scratch database
 #   backup restore <name|latest>  verify, safety backup (tag pre-restore), swap it in
 #   backup run                    the scheduler: create + retention on BACKUP_SCHEDULE
+#                                 (a tick with no user data yet skips both)
 #
 # An archive is <BACKUP_DIR>/tierlist.fm-[<tag>-]YYYYmmdd-HHMMSS.tar.gz holding
 # backup-info.txt (the manifest) and db.sql (plain pg_dump --no-owner --no-privileges).
+# The manifest's user_rows is the number of rows in app_user (the signed-in accounts).
 # Older backups (*.sql.gz from scripts/backup.sh or postgres-backup-local, also under
 # last/ daily/ weekly/ monthly/) still list, verify and restore, as format 0.
 #
 # Connects with the libpq variables PGHOST, PGPORT, PGUSER, PGPASSWORD and PGDATABASE.
-# Settings: BACKUP_SCHEDULE (@hourly), BACKUP_KEEP_DAYS (7), BACKUP_KEEP_WEEKS (4),
-# BACKUP_KEEP_MONTHS (6), TZ, APP_VERSION. Messages go to stderr; stdout carries
+# Settings: BACKUP_SCHEDULE (@hourly), BACKUP_KEEP_HOURS (24), BACKUP_KEEP_DAYS (7),
+# BACKUP_KEEP_WEEKS (4), BACKUP_KEEP_MONTHS (6), TZ, APP_VERSION. Messages go to stderr; stdout carries
 # only the results above. Exit codes: 0 ok, 1 failed, 2 usage, 3 verify failed
 # (nothing changed), 4 restore failed and was rolled back.
 # create, the scheduled create + retention and restore take <BACKUP_DIR>/.backup.lock
@@ -26,11 +28,12 @@ FORMAT=1
 DIR="${BACKUP_DIR:-/backups}"
 DB="${PGDATABASE:-yt}"
 MARKER='PostgreSQL database dump complete'
+USER_TABLE=public.app_user   # the core user-data table, counted into user_rows
 NAME_RE="^${APP//./\\.}-(([a-z0-9-]+)-)?([0-9]{8})-([0-9]{6})\\.tar\\.gz$"
 
 log() { echo "$*" >&2; }
 die() { local code="$1"; shift; echo "backup: $*" >&2; exit "$code"; }
-usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//' >&2; exit "${1:-2}"; }
+usage() { sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//' >&2; exit "${1:-2}"; }
 
 psql_() { PGOPTIONS='-c client_min_messages=warning' psql -X -q -v ON_ERROR_STOP=1 "$@"; }
 sql_ident() { printf '"%s"' "${1//\"/\"\"}"; }
@@ -61,6 +64,25 @@ lock() {
 
 # --- create ---------------------------------------------------------------------------
 
+# Rows in USER_TABLE now: 0 if the table isn't there yet (the backend hasn't migrated),
+# empty if the count failed (unknown).
+db_user_rows() {
+  local exists
+  exists="$(psql_ -d "$DB" -At -c "SELECT to_regclass('$USER_TABLE') IS NOT NULL" 2>/dev/null)" || return 0
+  case "$exists" in
+    f) echo 0 ;;
+    t) psql_ -d "$DB" -At -c "SELECT count(*) FROM $USER_TABLE" 2>/dev/null || true ;;
+  esac
+}
+
+# Rows of USER_TABLE in the dump $1 (its COPY block; 0 if it has none).
+dump_user_rows() {
+  awk -v t="COPY $USER_TABLE " 'index($0, t) == 1 && / FROM stdin;$/ { inside = 1; next }
+       inside && $0 == "\\." { inside = 0; next }
+       inside { n++ }
+       END { print n + 0 }' "$1"
+}
+
 do_create() { # $1 = tag (may be empty); prints the archive's name
   local tag="$1" stamp name tmp out schema ver
   wait_db
@@ -90,11 +112,13 @@ do_create() { # $1 = tag (may be empty); prints the archive's name
     echo "db=postgres"
     echo "schema_version=${schema:-unknown}"
     echo "tag=$tag"
+    echo "user_rows=$(dump_user_rows "$out/db.sql")"
     echo "sha256.db.sql=$(sha256sum "$out/db.sql" | cut -d' ' -f1)"
   } > "$out/backup-info.txt"
   tmp="$DIR/.$name.partial"
-  tar -C "$out" -czf "$tmp" backup-info.txt db.sql && gzip -t "$tmp" && sync -f "$tmp" \
+  tar -C "$out" -czf "$tmp" backup-info.txt db.sql && gzip -t "$tmp" \
     || { rm -f "$tmp"; die 1 "could not write $DIR/$name"; }
+  sync -f "$tmp" || { rm -f "$tmp"; die 1 "could not write $DIR/$name"; }
   mv "$tmp" "$DIR/$name" || { rm -f "$tmp"; die 1 "could not write $DIR/$name"; }
   rm -rf "$out"
   log "==> Backup done: $name ($(du -h "$DIR/$name" | cut -f1))"
@@ -274,6 +298,7 @@ cmd_verify() {
 
 # --- restore ------------------------------------------------------------------------------
 
+allow_connections() { psql_ -d postgres -c "ALTER DATABASE $(sql_ident "$1") WITH ALLOW_CONNECTIONS true" >/dev/null; }
 terminate() { psql_ -d postgres -At -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $(sql_lit "$1") AND pid <> pg_backend_pid()" >/dev/null; }
 
 cmd_restore() {
@@ -293,13 +318,22 @@ cmd_restore() {
   fi
   log "==> Swapping the restored database in (the old one is kept until the new one checks out)"
   drop_db "$old"
-  terminate "$DB"
-  if ! psql_ -d postgres -c "ALTER DATABASE $(sql_ident "$DB") RENAME TO $(sql_ident "$old")" >/dev/null; then
+  # No new connections to the current database, end the open ones, then both renames in
+  # one transaction: either both happen or neither does.
+  if ! psql_ -d postgres >/dev/null <<SQL
+ALTER DATABASE $(sql_ident "$DB") WITH ALLOW_CONNECTIONS false;
+SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname = $(sql_lit "$DB") AND pid <> pg_backend_pid();
+BEGIN;
+ALTER DATABASE $(sql_ident "$DB") RENAME TO $(sql_ident "$old");
+ALTER DATABASE $(sql_ident "$new") RENAME TO $(sql_ident "$DB");
+COMMIT;
+SQL
+  then
+    allow_connections "$DB" || true
     drop_db "$new" || true
-    die 1 "could not move the current database aside (is something still connected?) - nothing was changed"
+    die 1 "could not swap the restored database in (is something still connected?) - nothing was changed"
   fi
-  if psql_ -d postgres -c "ALTER DATABASE $(sql_ident "$new") RENAME TO $(sql_ident "$DB")" >/dev/null \
-     && rows_match "$DB"; then
+  if rows_match "$DB"; then
     drop_db "$old"
     log "==> Restored $name (format $A_FORMAT). Undo with: backup restore $safety"
     echo "$safety"
@@ -310,6 +344,7 @@ cmd_restore() {
     terminate "$DB"; drop_db "$DB" || true
   fi
   psql_ -d postgres -c "ALTER DATABASE $(sql_ident "$old") RENAME TO $(sql_ident "$DB")" >/dev/null \
+    && allow_connections "$DB" \
     || die 1 "ROLLBACK FAILED: the old data is in database '$old'; the safety backup is $safety"
   drop_db "$new" || true
   log "==> Rolled back: the old data is in place (safety backup: $safety)"
@@ -319,17 +354,46 @@ cmd_restore() {
 
 # --- retention and the scheduler -----------------------------------------------------------
 
-# Keeps the newest untagged archive per day / ISO week / month for the newest
-# BACKUP_KEEP_DAYS days, _WEEKS weeks and _MONTHS months that have backups.
+# user_rows from archive $1's manifest: a number, "unknown" (no key), or empty if
+# the archive can't be read.
+archive_user_rows() {
+  local info
+  info="$(tar -xzOf "$DIR/$1" --occurrence=1 backup-info.txt 2>/dev/null)" || return 0
+  [ -n "$info" ] || return 0
+  local n; n="$(sed -n 's/^user_rows=//p' <<<"$info" | head -1)"
+  if [[ "$n" =~ ^[0-9]+$ ]]; then echo "$n"; else echo unknown; fi
+}
+
+# The newest untagged archive with user data (user_rows > 0, or no user_rows key).
+newest_with_data() {
+  local name tag n
+  while IFS=$'\t' read -r _ name _ _ tag; do
+    [ -z "$tag" ] || continue
+    n="$(archive_user_rows "$name")"
+    if [ "$n" = unknown ] || { [ -n "$n" ] && [ "$n" -gt 0 ]; }; then echo "$name"; return; fi
+  done < <(list_contract)
+}
+
+# Keeps every untagged archive younger than BACKUP_KEEP_HOURS, the newest untagged
+# archive per day / ISO week / month for the newest BACKUP_KEEP_DAYS days, _WEEKS weeks
+# and _MONTHS months that have backups, and the newest untagged archive with user data.
 # Tagged archives and older-format files are never deleted.
 retention() {
-  local kd="${BACKUP_KEEP_DAYS:-7}" kw="${BACKUP_KEEP_WEEKS:-4}" km="${BACKUP_KEEP_MONTHS:-6}"
-  local e name tag d w m keep nd=0 nw=0 nm=0
+  local kh="${BACKUP_KEEP_HOURS:-24}" kd="${BACKUP_KEEP_DAYS:-7}" kw="${BACKUP_KEEP_WEEKS:-4}" km="${BACKUP_KEEP_MONTHS:-6}"
+  local v
+  for v in "$kh" "$kd" "$kw" "$km"; do
+    [[ "$v" =~ ^[0-9]+$ ]] || { log "!! Retention skipped: BACKUP_KEEP_HOURS/_DAYS/_WEEKS/_MONTHS must be whole numbers"; return 0; }
+  done
+  local e name tag d w m keep nd=0 nw=0 nm=0 now protect
   local -A seen_d=() seen_w=() seen_m=()
+  now="$(date +%s)"
+  protect="$(newest_with_data)"
   while IFS=$'\t' read -r e name _ _ tag; do
     [ -z "$tag" ] || continue
     d="$(date -d "@$e" +%Y-%m-%d)"; w="$(date -d "@$e" +%G-%V)"; m="$(date -d "@$e" +%Y-%m)"
     keep=false
+    [ $((now - e)) -lt $((kh * 3600)) ] && keep=true
+    [ "$name" = "$protect" ] && keep=true
     if [ -z "${seen_d[$d]:-}" ] && [ "$nd" -lt "$kd" ]; then seen_d[$d]=1; nd=$((nd + 1)); keep=true; fi
     if [ -z "${seen_w[$w]:-}" ] && [ "$nw" -lt "$kw" ]; then seen_w[$w]=1; nw=$((nw + 1)); keep=true; fi
     if [ -z "${seen_m[$m]:-}" ] && [ "$nm" -lt "$km" ]; then seen_m[$m]=1; nm=$((nm + 1)); keep=true; fi
@@ -348,13 +412,19 @@ cmd_run() {
   workdir
   tab="$WORK/crontab"
   echo "$schedule backup scheduled" > "$tab"
-  log "==> $APP backups: '$schedule' into $DIR (keep ${BACKUP_KEEP_DAYS:-7} daily, ${BACKUP_KEEP_WEEKS:-4} weekly, ${BACKUP_KEEP_MONTHS:-6} monthly)"
+  log "==> $APP backups: '$schedule' into $DIR (keep all from the last ${BACKUP_KEEP_HOURS:-24} hours, ${BACKUP_KEEP_DAYS:-7} daily, ${BACKUP_KEEP_WEEKS:-4} weekly, ${BACKUP_KEEP_MONTHS:-6} monthly)"
   exec supercronic -passthrough-logs "$tab"
 }
 
-# What the schedule runs: create, then retention.
+# What the schedule runs: create, then retention - neither while the app has no user
+# data yet (a manual create still makes one, with user_rows=0).
 cmd_scheduled() {
   lock
+  wait_db
+  if [ "$(db_user_rows)" = 0 ]; then
+    log "no user data yet - skipping scheduled backup"
+    return 0
+  fi
   do_create "" >/dev/null
   retention
 }
