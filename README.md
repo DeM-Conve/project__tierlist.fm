@@ -194,14 +194,21 @@ needed in `.env` (`VITE_API_BASE` is ignored by the Docker build).
 
 The database is Tierlist.fm's whole state (there are no uploaded files), so a backup is
 one archive, `tierlist.fm-YYYYmmdd-HHMMSS.tar.gz`: a plain-SQL `pg_dump` (`db.sql`) and a
-`backup-info.txt` manifest (format, app version, Flyway schema version, checksums). The
+`backup-info.txt` manifest (format, app version, Flyway schema version, checksums, and
+`user_rows`: the number of rows in `app_user`, the signed-in accounts). The
 `backup` service (the app's own small image in `backup/`) takes one every hour into
-`./backups/` (or `BACKUP_LOCATION`; `BACKUP_SCHEDULE`, `TZ`) and thins that folder to the
-newest backup per day for 7 days, per week for 4 weeks and per month for 6 months
-(`BACKUP_KEEP_DAYS` / `_WEEKS` / `_MONTHS`), so hourly runs don't pile up. A run missed
+`./backups/` (or `BACKUP_LOCATION`; `BACKUP_SCHEDULE`, `TZ`) and thins that folder: it keeps
+every backup from the last 24 hours (`BACKUP_KEEP_HOURS`), then the newest backup per day for
+7 days, per week for 4 weeks and per month for 6 months (`BACKUP_KEEP_DAYS` / `_WEEKS` /
+`_MONTHS`), so hourly runs don't pile up. The newest backup that has user data
+(`user_rows` above 0, or an older archive without the key) is always kept, so a fresh empty
+install can't thin away your real backups. While `app_user` is empty (nobody has signed in
+yet) the hourly run logs `no user data yet - skipping scheduled backup` and neither backs up
+nor thins; a backup you take by hand is still made. A run missed
 while the machine was off or asleep is not made up; the next one runs within the hour.
 `BACKUP_LOCATION` may be any folder, including an external drive or a synced folder.
-Archives are written mode 0600 and synced to disk before they get their final name. Tagged backups
+Archives are written mode 0600, read back (`gzip -t`) and synced to disk before they get
+their final name. Tagged backups
 (`tierlist.fm-<tag>-...`, including the `pre-restore` safety copies) are never thinned out.
 A backup, the thinning and a restore never run at the same time: each waits for the
 others (`.backup.lock` in the backups folder).
@@ -220,7 +227,8 @@ scripts/restore.sh tierlist.fm-20261121-030000.tar.gz --yes   # an older one, wi
 `restore.sh` checks the backup first by loading it into a scratch database (a broken file
 changes nothing) and asks (`--yes` skips that), then stops the backend; the backup service
 takes a safety backup of the current data (`tierlist.fm-pre-restore-<time>.tar.gz`, which
-`latest` never picks; restore it to undo), swaps the restored database in and checks every
+`latest` never picks; restore it to undo), closes the current database to new connections
+and swaps the restored one in with both renames in one transaction, then checks every
 table has the rows the backup has - on a failure the old database is put back. Then the
 backend starts again. Restarting the backend logs everyone out. `scripts/deploy.sh` takes
 a backup before every deploy.
