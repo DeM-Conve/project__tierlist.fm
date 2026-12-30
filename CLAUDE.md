@@ -407,10 +407,14 @@ No shell scripts (the owner's call): tooling is Go in `tools/`, or one documente
   `create [--tag]`, `list`, `verify` (checksums + load into `<db>_verify`, per-table row
   check against the COPY blocks), `restore <name|latest>` (load into `<db>_restoring`,
   `pre-restore` safety backup, rename the live db aside, swap, re-check, roll back with
-  exit 4) and `run` (supercronic on `BACKUP_SCHEDULE`, `@hourly`: create + retention of the
-  flat `BACKUP_LOCATION` to the newest `BACKUP_KEEP_LAST` (3) untagged archives, plus
-  opt-in `BACKUP_KEEP_HOURS/DAYS/WEEKS/MONTHS` (0); tagged ones and the newest with user
-  data are never deleted). Old backups (`tierlistfm-*.sql.gz`, the retired
+  exit 4) and `run` (supercronic on `BACKUP_SCHEDULE`, `@hourly`). **Retention (the user's
+  rule)** runs after every new backup (scheduled, `create`, the deploy's, a successful
+  restore's safety backup): at most `BACKUP_KEEP_LAST` (3) archives in all, tagged and
+  `pre-restore` ones included - the 2 newest plus the one with the most user data (biggest
+  `db.sql` among those with accounts), or the 3rd newest if that is one of the 2. Never
+  deleted: the archive just created, the one just restored (so there can be 4 until the
+  next backup) and files that don't match the archive name. Opt-in
+  `BACKUP_KEEP_HOURS/DAYS/WEEKS/MONTHS` (0) only keep more. Old backups (`tierlistfm-*.sql.gz`, the retired
   postgres-backup-local `last/ daily/ weekly/ monthly/yt-*.sql.gz`) list and restore as
   format 0. There are no wrapper scripts: `hl backup` / `hl restore` (contract section 5), or
   `docker compose exec backup backup create|restore <name|latest>` with `backup.stop`

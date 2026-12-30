@@ -16,7 +16,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -246,10 +248,10 @@ func (e *env) database(users, other int) {
 	e.must(os.WriteFile(filepath.Join(e.dbs, "yt"), dump(users, other), 0o600))
 }
 
-// fake writes an archive made hoursAgo and returns its name.
-func (e *env) fake(hoursAgo, users, other int) string {
+// fake writes an archive made hoursAgo and returns its name; tag is "" or "<tag>-".
+func (e *env) fake(tag string, hoursAgo, users, other int) string {
 	e.t.Helper()
-	name := "tierlist.fm-" + time.Now().Add(-time.Duration(hoursAgo)*time.Hour).Format("20060102-150405") + ".tar.gz"
+	name := "tierlist.fm-" + tag + time.Now().Add(-time.Duration(hoursAgo)*time.Hour).Format("20060102-150405") + ".tar.gz"
 	sql := dump(users, other)
 	info := fmt.Sprintf("format=1\napp=tierlist.fm\ndb=postgres\nuser_rows=%d\nsha256.db.sql=%x\n", users, sha256.Sum256(sql))
 	var buf bytes.Buffer
@@ -307,27 +309,101 @@ func TestFailedDumpPublishesNothing(t *testing.T) {
 	}
 }
 
-func TestRetentionKeepsTheBiggest(t *testing.T) {
+// keeps checks that the folder holds exactly these files.
+func (e *env) keeps(want ...string) {
+	e.t.Helper()
+	got := e.archives()
+	sort.Strings(got)
+	sort.Strings(want)
+	if !reflect.DeepEqual(got, want) {
+		e.t.Errorf("kept %v\nwant %v\n%s", got, want, e.stderr)
+	}
+}
+
+func TestRetentionKeepsTwoNewestAndMostData(t *testing.T) {
 	e := setup(t)
 	e.database(1, 0)
-	big := e.fake(10, 1, 500)
-	for h := 4; h > 0; h-- {
-		e.fake(h, 1, 0)
-	}
+	big := e.fake("", 10, 1, 500)
+	e.fake("", 9, 0, 900) // bigger, but no accounts: not user data
+	e.fake("", 3, 1, 0)
+	e.fake("before-upgrade-", 2, 1, 0) // tagged ones count too
+	second := e.fake("pre-restore-", 1, 1, 0)
+	e.keeps(big, second, e.backup(0, nil, "create", "--tag", "mine"))
+}
+
+func TestRetentionKeepsThirdNewestWhenMostDataIsNew(t *testing.T) {
+	e := setup(t)
+	e.database(1, 0)
+	e.fake("", 4, 1, 0)
+	e.fake("", 3, 1, 0)
+	third, second := e.fake("", 2, 1, 0), e.fake("", 1, 1, 500)
 	e.backup(0, nil, "scheduled")
-	a := e.archives()
-	if len(a) != 4 { // the last 3, and the biggest
-		t.Errorf("kept %v", a)
+	a := strings.Join(e.archives(), " ")
+	if strings.Count(a, "tierlist.fm-") != 3 || !strings.Contains(a, third) || !strings.Contains(a, second) {
+		t.Errorf("kept %v\n%s", a, e.stderr)
 	}
-	if _, err := os.Stat(filepath.Join(e.dir, big)); err != nil {
-		t.Errorf("the archive with the most data was deleted")
+}
+
+func TestRetentionNeverDeletesTheNewArchive(t *testing.T) {
+	e := setup(t)
+	e.database(1, 0)
+	for h := 1; h <= 4; h++ {
+		e.fake("", -h, 1, 5) // made "later": the clock went back
 	}
+	e.keeps(e.backup(0, []string{"BACKUP_KEEP_LAST=1"}, "create"))
+}
+
+func TestRetentionTouchesOnlyItsArchives(t *testing.T) {
+	e := setup(t)
+	e.database(1, 0)
+	want := []string{"notes.txt", "tierlistfm-20200101-000000.sql.gz", "other-20200101-000000.tar.gz",
+		"tierlist.fm-20200101.tar.gz", "tierlist.fm-20209999-000000.tar.gz"}
+	for _, n := range want {
+		e.must(os.WriteFile(filepath.Join(e.dir, n), nil, 0o600))
+	}
+	e.fake("", 4, 1, 0)
+	e.fake("", 3, 1, 0)
+	want = append(want, e.fake("", 2, 1, 5), e.fake("", 1, 1, 0))
+	e.keeps(append(want, e.backup(0, nil, "create"))...)
+}
+
+func TestRetentionOptions(t *testing.T) {
+	e := setup(t)
+	e.database(1, 0)
+	e.fake("", 200, 1, 0)
+	want := []string{e.fake("", 5, 1, 0), e.fake("", 4, 1, 0), e.fake("", 3, 1, 0), e.fake("", 2, 1, 0)}
+	want = append(want, e.backup(0, []string{"BACKUP_KEEP_HOURS=6"}, "create"))
+	e.keeps(want...)
+	// A bad value deletes nothing.
+	e.keeps(append(want, e.backup(0, []string{"BACKUP_KEEP_LAST=x"}, "create", "--tag", "b"))...)
+}
+
+func TestRestoreKeepsTheRestoredArchive(t *testing.T) {
+	e := setup(t)
+	e.database(1, 7)
+	old, big := e.fake("", 9, 2, 3), e.fake("", 8, 1, 500)
+	e.fake("", 2, 1, 0)
+	second := e.fake("", 1, 1, 0)
+	safety := e.backup(0, nil, "restore", old)
+	e.keeps(old, big, second, safety)
+	time.Sleep(1100 * time.Millisecond) // a later stamp than the safety backup's
+	e.keeps(big, safety, e.backup(0, nil, "create"))
+}
+
+func TestFailuresDeleteNothing(t *testing.T) {
+	e := setup(t)
+	e.database(1, 7)
+	want := []string{e.fake("", 5, 2, 3), e.fake("", 4, 1, 0), e.fake("", 3, 1, 0), e.fake("", 2, 1, 0)}
+	first := want[0]
+	e.backup(1, []string{"FAIL_DUMP=1"}, "create")
+	e.keeps(want...)
+	e.keeps(append(want, e.backup(4, []string{"FAIL_ROWS=yt"}, "restore", first))...)
 }
 
 func TestEmptyLatestIsRefused(t *testing.T) {
 	e := setup(t)
 	e.database(1, 9)
-	full, empty := e.fake(2, 1, 5), e.fake(1, 0, 0)
+	full, empty := e.fake("", 2, 1, 5), e.fake("", 1, 0, 0)
 	e.backup(2, nil, "restore", "latest")
 	if !strings.Contains(e.stderr, full) {
 		t.Errorf("does not name the backup with data:\n%s", e.stderr)
@@ -343,7 +419,7 @@ func TestEmptyLatestIsRefused(t *testing.T) {
 func TestRestoreTakesASafetyBackup(t *testing.T) {
 	e := setup(t)
 	e.database(1, 7)
-	safety := e.backup(0, nil, "restore", e.fake(1, 2, 3))
+	safety := e.backup(0, nil, "restore", e.fake("", 1, 2, 3))
 	if !strings.HasPrefix(safety, "tierlist.fm-pre-restore-") {
 		t.Fatalf("safety backup %q\n%s", safety, e.stderr)
 	}
@@ -355,7 +431,7 @@ func TestRestoreTakesASafetyBackup(t *testing.T) {
 func TestFailedRestoreRollsBack(t *testing.T) {
 	e := setup(t)
 	e.database(1, 7)
-	safety := e.backup(4, []string{"FAIL_ROWS=yt"}, "restore", e.fake(1, 2, 3))
+	safety := e.backup(4, []string{"FAIL_ROWS=yt"}, "restore", e.fake("", 1, 2, 3))
 	e.holds("yt", 1, 7)
 	if _, err := os.Stat(filepath.Join(e.dir, safety)); err != nil || safety == "" {
 		t.Errorf("no safety backup after a rollback: %q", safety)
@@ -364,7 +440,7 @@ func TestFailedRestoreRollsBack(t *testing.T) {
 
 func TestRestoreWithNoDatabase(t *testing.T) {
 	e := setup(t)
-	if safety := e.backup(0, nil, "restore", e.fake(1, 2, 3)); safety != "" {
+	if safety := e.backup(0, nil, "restore", e.fake("", 1, 2, 3)); safety != "" {
 		t.Errorf("safety backup %q of no database", safety)
 	}
 	e.holds("yt", 2, 3)
@@ -373,7 +449,7 @@ func TestRestoreWithNoDatabase(t *testing.T) {
 func TestRestoreOverUndumpableData(t *testing.T) {
 	e := setup(t)
 	e.database(1, 7)
-	e.backup(0, []string{"FAIL_DUMP=1"}, "restore", e.fake(1, 2, 3))
+	e.backup(0, []string{"FAIL_DUMP=1"}, "restore", e.fake("", 1, 2, 3))
 	e.holds("yt_broken_*", 1, 7)
 	e.holds("yt", 2, 3)
 }
@@ -381,7 +457,7 @@ func TestRestoreOverUndumpableData(t *testing.T) {
 func TestFailedQueryStopsTheRestore(t *testing.T) {
 	e := setup(t)
 	e.database(1, 7)
-	e.backup(1, []string{"FAIL_QUERY=1"}, "restore", e.fake(1, 2, 3))
+	e.backup(1, []string{"FAIL_QUERY=1"}, "restore", e.fake("", 1, 2, 3))
 	if !strings.Contains(e.stderr, "could not ask Postgres") {
 		t.Errorf("read as 'no database':\n%s", e.stderr)
 	}
@@ -391,7 +467,7 @@ func TestFailedQueryStopsTheRestore(t *testing.T) {
 func TestRestoreOverAnInvalidDatabase(t *testing.T) {
 	e := setup(t)
 	e.must(os.WriteFile(filepath.Join(e.dbs, "yt"), []byte("INVALID\n"), 0o600))
-	if safety := e.backup(0, nil, "restore", e.fake(1, 2, 3)); safety != "" {
+	if safety := e.backup(0, nil, "restore", e.fake("", 1, 2, 3)); safety != "" {
 		t.Errorf("safety backup %q of an invalid database", safety)
 	}
 	e.holds("yt*", 2, 3) // and nothing is kept beside it

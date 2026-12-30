@@ -197,22 +197,25 @@ one archive, `tierlist.fm-YYYYmmdd-HHMMSS.tar.gz`: a plain-SQL `pg_dump` (`db.sq
 `backup-info.txt` manifest (format, app version, Flyway schema version, checksums, and
 `user_rows`: the number of rows in `app_user`, the signed-in accounts). The
 `backup` service (the app's own small image in `backup/`) takes one every hour into
-`./backups/` (or `BACKUP_LOCATION`; `BACKUP_SCHEDULE`, `TZ`) and thins that folder: it keeps
-the last 3 backups (`BACKUP_KEEP_LAST`). To keep more history, opt in with
-`BACKUP_KEEP_HOURS` (every backup that recent) or `BACKUP_KEEP_DAYS` / `_WEEKS` / `_MONTHS`
-(the newest per day / week / month); all are 0 (off) by default and add to the last 3.
-The newest backup that has user data
-(`user_rows` above 0, or an older archive without the key) is always kept, so a fresh empty
-install can't thin away your real backups. So is the one with the biggest database dump:
-after a data loss, signing in again makes new backups "have data" although they are nearly
-empty. While `app_user` is empty (nobody has signed in
+`./backups/` (or `BACKUP_LOCATION`; `BACKUP_SCHEDULE`, `TZ`).
+
+Every new backup thins that folder to 3 backups in all (`BACKUP_KEEP_LAST`): the 2 newest
+and the one with the most user data (the biggest database dump that has accounts in it), or
+the 3rd newest if that one is among the 2. Hourly backups, ones you take by hand, tagged ones
+and the `pre-restore` safety copies all count, so **a tag does not protect a backup: copy one
+you want to keep out of the folder**. The backup just made is never deleted, nor is the one
+just restored (so there can be 4 until the next backup). To keep more history, raise
+`BACKUP_KEEP_LAST` or opt in with `BACKUP_KEEP_HOURS` (every backup that recent) or
+`BACKUP_KEEP_DAYS` / `_WEEKS` / `_MONTHS` (the newest per day / week / month); these are 0
+(off) by default and only keep more.
+
+While `app_user` is empty (nobody has signed in
 yet) the hourly run logs `no user data yet - skipping scheduled backup` and neither backs up
-nor thins; a backup you take by hand is still made. A run missed
+nor thins; a backup you take by hand is still made (and thins). A run missed
 while the machine was off or asleep is not made up; the next one runs within the hour.
 `BACKUP_LOCATION` may be any folder, including an external drive or a synced folder.
 Archives are written mode 0600, read back (`gzip -t`) and synced to disk before they get
-their final name. Tagged backups
-(`tierlist.fm-<tag>-...`, including the `pre-restore` safety copies) are never thinned out.
+their final name.
 A backup, the thinning and a restore never run at the same time: each waits for the
 others (`.backup.lock` in the backups folder).
 Create the folder yourself before the first start (`mkdir -p backups` - one Docker creates
@@ -221,7 +224,7 @@ or machine now and then.
 
 ```bash
 docker compose exec backup backup create                      # take one now, while it runs; prints its name
-docker compose exec backup backup create --tag before-upgrade # a tagged one, kept until you delete it
+docker compose exec backup backup create --tag before-upgrade # the same, with a tag in its name
 docker compose exec backup backup list                        # name, size, created (UTC), tag
 docker compose exec backup backup verify <name>               # check one; changes nothing
 ```

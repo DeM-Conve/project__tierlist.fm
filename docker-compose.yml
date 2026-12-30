@@ -72,8 +72,8 @@ services:
   # small image (backup/) - pg_dump + supercronic. It takes one on BACKUP_SCHEDULE
   # (default every hour) into BACKUP_LOCATION (default ./backups, gitignored; any
   # folder works, e.g. an external drive or a synced folder) as
-  # tierlist.fm-YYYYmmdd-HHMMSS.tar.gz (mode 0600), keeping the last 3 (BACKUP_KEEP_LAST),
-  # so hourly runs don't pile up. No scheduled backup while app_user is still empty.
+  # tierlist.fm-YYYYmmdd-HHMMSS.tar.gz (mode 0600), keeping 3 in all (BACKUP_KEEP_LAST;
+  # the 2 newest and the one with the most user data), so hourly runs don't pile up. No scheduled backup while app_user is still empty.
   # The database is the app's whole state, so one dump is a full backup.
   # By hand: docker compose exec backup backup create|list|verify|restore
   # (stop `backend` around a restore), or hl backup / hl restore.

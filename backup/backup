@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tierlist.fm backups, backup contract v1 (one archive per backup, flat folder).
 #
-#   backup create [--tag <tag>]   take a backup now; prints the archive's name
+#   backup create [--tag <tag>]   take a backup now, then retention; prints the archive's name
 #   backup list                   name<TAB>size_bytes<TAB>created_utc<TAB>tag, newest first
 #   backup verify <name>          check an archive and load it into a scratch database
 #   backup restore <name|latest>  verify, safety backup (tag pre-restore), swap it in
@@ -19,7 +19,7 @@
 # BACKUP_KEEP_DAYS, BACKUP_KEEP_WEEKS, BACKUP_KEEP_MONTHS (all 0 = off), TZ,
 # APP_VERSION. Messages go to stderr; stdout carries only the results above. Exit codes: 0 ok, 1 failed, 2 usage, 3 verify failed
 # (nothing changed), 4 restore failed and was rolled back.
-# create, the scheduled create + retention and restore take <BACKUP_DIR>/.backup.lock
+# create, the scheduled create and restore (each with its retention) take <BACKUP_DIR>/.backup.lock
 # (flock) and wait for each other, so they never run at the same time.
 set -euo pipefail
 
@@ -126,6 +126,16 @@ do_create() { # $1 = tag (may be empty); prints the archive's name
   echo "$name"
 }
 
+# A backup, then retention. Prints the archive's name even if retention fails.
+create_and_thin() {
+  local name
+  workdir
+  do_create "$1" > "$WORK/created"   # not $(...): a die in there must end the program
+  name="$(<"$WORK/created")"
+  echo "$name"
+  retention "$name"
+}
+
 cmd_create() {
   local tag=""
   while [ $# -gt 0 ]; do
@@ -141,7 +151,7 @@ cmd_create() {
     [ "$tag" != pre-restore ] || die 2 "the tag pre-restore is reserved for restore's safety backup"
   fi
   lock
-  do_create "$tag"
+  create_and_thin "$tag"
 }
 
 # --- list -----------------------------------------------------------------------------
@@ -158,7 +168,7 @@ list_contract() {
     [ -f "$f" ] && [ ! -L "$f" ] || continue
     name="${f##*/}"
     [[ "$name" =~ $NAME_RE ]] || continue
-    local e; e="$(stamp_epoch "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}")"
+    local e; e="$(stamp_epoch "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}" 2>/dev/null)" || continue   # no such date
     printf '%s\t%s\t%s\t%s\t%s\n' "$e" "$name" "$(stat -c %s "$f")" "$(utc "$e")" "${BASH_REMATCH[2]}"
   done | sort -t$'\t' -k1,1nr -k2,2r
 }
@@ -379,6 +389,8 @@ SQL
       log "==> Restored $name (format $A_FORMAT).${safety:+ Undo with: backup restore $safety}"
     fi
     [ -z "$safety" ] || echo "$safety"
+    # Only now that the restore worked: a rolled-back one deletes nothing.
+    [ -z "$safety" ] || retention "$safety" "$name" || log "!! Retention failed; the restore itself is fine"
     return 0
   fi
   log "!! The restored database did not check out - rolling back"
@@ -412,62 +424,70 @@ archive_user_rows() {
   if [[ "$n" =~ ^[0-9]+$ ]]; then echo "$n"; else echo unknown; fi
 }
 
-# The newest untagged archive with user data (user_rows > 0, or no user_rows key).
-newest_with_data() {
-  local name tag n
-  while IFS=$'\t' read -r _ name _ _ tag; do
-    [ -z "$tag" ] || continue
-    n="$(archive_user_rows "$name")"
-    if [ "$n" = unknown ] || { [ -n "$n" ] && [ "$n" -gt 0 ]; }; then echo "$name"; return; fi
-  done < <(list_contract)
-}
-
-# The untagged archive with the biggest dump (the newest of equals). user_rows counts only
-# accounts, so after a data loss a near-empty database still "has data"; its dump is small.
-biggest() {
-  local name tag size max=0 best=""
-  while IFS=$'\t' read -r _ name _ _ tag; do
-    [ -z "$tag" ] || continue
+# The archive with the most user data: the biggest dump (user_rows counts only accounts,
+# so after a data loss a near-empty database still "has data", but its dump is small), the
+# newest of equals. One with no accounts counts as empty, whatever its size.
+most_data() {
+  local name size max=0 best=""
+  while IFS=$'\t' read -r _ name _; do
     size="$(tar -tvzf "$DIR/$name" db.sql 2>/dev/null | awk '{ print $3 }')" || continue
-    if [ "${size:-0}" -gt "$max" ]; then max="$size"; best="$name"; fi
+    [ "${size:-0}" -gt "$max" ] || continue
+    [ "$(archive_user_rows "$name")" != 0 ] || continue
+    max="$size"; best="$name"
   done < <(list_contract)
   echo "$best"
 }
 
-# Keeps the newest BACKUP_KEEP_LAST untagged archives, the newest untagged archive with
-# user data and the one with the most data. Optional additions (0 = off): every untagged archive younger than
-# BACKUP_KEEP_HOURS, and the newest untagged one per day / ISO week / month for the newest
-# BACKUP_KEEP_DAYS days, _WEEKS weeks and _MONTHS months that have backups.
-# Tagged archives and older-format files are never deleted.
+# Runs after every new backup. Keeps BACKUP_KEEP_LAST archives in all, tagged and
+# pre-restore ones included: the newest ones, with the last place for the archive with the
+# most user data (or the next newest, if that one is already kept). Optional additions
+# (0 = off): every archive younger than BACKUP_KEEP_HOURS, and the newest one per day / ISO
+# week / month for the newest BACKUP_KEEP_DAYS days, _WEEKS weeks and _MONTHS months that
+# have backups. Never deletes $1 (the archive just created, counted as the newest whatever
+# the clock says), $2 (the one just restored, if any) or older-format files.
 retention() {
+  local created="$1" restored="${2:-}"
   local kl="${BACKUP_KEEP_LAST:-3}" kh="${BACKUP_KEEP_HOURS:-0}" kd="${BACKUP_KEEP_DAYS:-0}" kw="${BACKUP_KEEP_WEEKS:-0}" km="${BACKUP_KEEP_MONTHS:-0}"
   local v
   for v in "$kl" "$kh" "$kd" "$kw" "$km"; do
-    [[ "$v" =~ ^[0-9]+$ ]] || { log "!! Retention skipped: BACKUP_KEEP_LAST/_HOURS/_DAYS/_WEEKS/_MONTHS must be whole numbers"; return 0; }
+    [[ "$v" =~ ^(0|[1-9][0-9]*)$ ]] || { log "!! Retention skipped: BACKUP_KEEP_LAST/_HOURS/_DAYS/_WEEKS/_MONTHS must be whole numbers"; return 0; }
   done
-  local e name tag d w m keep nl=0 nd=0 nw=0 nm=0 now protect most
-  local -A seen_d=() seen_w=() seen_m=()
+  local e name d w m n=0 nd=0 nw=0 nm=0 now most
+  local -a names=("$created")
+  local -A epoch=() keep=() seen_d=() seen_w=() seen_m=()
+  while IFS=$'\t' read -r e name _; do
+    epoch[$name]="$e"
+    [ "$name" = "$created" ] || names+=("$name")
+  done < <(list_contract)
+  [ -n "${epoch[$created]:-}" ] || { log "!! Retention skipped: $created is not in $DIR"; return 0; }
+
+  most="$(most_data)"
+  for name in "${names[@]}"; do   # the newest, all but the last place (at least one)
+    [ "$n" -eq 0 ] || [ "$n" -lt $((kl - 1)) ] || break
+    keep[$name]=1; n=$((n + 1))
+  done
+  for name in ${most:+"$most"} "${names[@]}"; do   # the last place
+    [ "$n" -lt "$kl" ] || break
+    [ -z "${keep[$name]:-}" ] || continue
+    keep[$name]=1; n=$((n + 1))
+  done
+  [ -z "$restored" ] || keep[$restored]=1
+
   now="$(date +%s)"
-  protect="$(newest_with_data)"
-  most="$(biggest)"
-  while IFS=$'\t' read -r e name _ _ tag; do
-    [ -z "$tag" ] || continue
+  for name in "${names[@]}"; do
+    e="${epoch[$name]}"
     d="$(date -d "@$e" +%Y-%m-%d)"; w="$(date -d "@$e" +%G-%V)"; m="$(date -d "@$e" +%Y-%m)"
-    keep=false
-    if [ "$nl" -lt "$kl" ]; then nl=$((nl + 1)); keep=true; fi
-    [ $((now - e)) -lt $((kh * 3600)) ] && keep=true
-    [ "$name" = "$protect" ] && keep=true
-    [ "$name" = "$most" ] && keep=true
-    if [ -z "${seen_d[$d]:-}" ] && [ "$nd" -lt "$kd" ]; then seen_d[$d]=1; nd=$((nd + 1)); keep=true; fi
-    if [ -z "${seen_w[$w]:-}" ] && [ "$nw" -lt "$kw" ]; then seen_w[$w]=1; nw=$((nw + 1)); keep=true; fi
-    if [ -z "${seen_m[$m]:-}" ] && [ "$nm" -lt "$km" ]; then seen_m[$m]=1; nm=$((nm + 1)); keep=true; fi
+    [ "$kh" -eq 0 ] || [ $((now - e)) -ge $((kh * 3600)) ] || keep[$name]=1
+    if [ -z "${seen_d[$d]:-}" ] && [ "$nd" -lt "$kd" ]; then nd=$((nd + 1)); keep[$name]=1; fi
+    if [ -z "${seen_w[$w]:-}" ] && [ "$nw" -lt "$kw" ]; then nw=$((nw + 1)); keep[$name]=1; fi
+    if [ -z "${seen_m[$m]:-}" ] && [ "$nm" -lt "$km" ]; then nm=$((nm + 1)); keep[$name]=1; fi
     # A day/week/month already has its newest: an older one in it is not kept for it.
     seen_d[$d]=1; seen_w[$w]=1; seen_m[$m]=1
-    if ! $keep; then
+    if [ -z "${keep[$name]:-}" ]; then
       log "==> Retention: deleting $name"
-      rm -f "$DIR/$name"
+      rm -f "${DIR:?}/${name:?}"
     fi
-  done < <(list_contract)
+  done
 }
 
 cmd_run() {
@@ -476,7 +496,7 @@ cmd_run() {
   workdir
   tab="$WORK/crontab"
   echo "$schedule backup scheduled" > "$tab"
-  log "==> $APP backups: '$schedule' into $DIR (keep the last ${BACKUP_KEEP_LAST:-3}; extra: ${BACKUP_KEEP_HOURS:-0} hours, ${BACKUP_KEEP_DAYS:-0} daily, ${BACKUP_KEEP_WEEKS:-0} weekly, ${BACKUP_KEEP_MONTHS:-0} monthly)"
+  log "==> $APP backups: '$schedule' into $DIR (keep ${BACKUP_KEEP_LAST:-3} in all; extra: ${BACKUP_KEEP_HOURS:-0} hours, ${BACKUP_KEEP_DAYS:-0} daily, ${BACKUP_KEEP_WEEKS:-0} weekly, ${BACKUP_KEEP_MONTHS:-0} monthly)"
   exec supercronic -passthrough-logs "$tab"
 }
 
@@ -489,8 +509,7 @@ cmd_scheduled() {
     log "no user data yet - skipping scheduled backup"
     return 0
   fi
-  do_create "" >/dev/null
-  retention
+  create_and_thin "" >/dev/null
 }
 
 [ $# -ge 1 ] || usage
