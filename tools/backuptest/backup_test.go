@@ -439,14 +439,34 @@ func TestRetentionOptions(t *testing.T) {
 	e.keeps(append(want, e.backup(0, []string{"BACKUP_KEEP_LAST=x"}, "create", "--tag", "b"))...)
 }
 
+func TestRetentionNumbersThatBashMisreads(t *testing.T) {
+	for set, want := range map[string]int{
+		"BACKUP_KEEP_LAST=99999999999999999999": 11, "BACKUP_KEEP_HOURS=99999999999999999999": 11,
+		"BACKUP_KEEP_LAST=08": 8, "BACKUP_KEEP_LAST=00": 2, "BACKUP_KEEP_HOURS=08": 3, "BACKUP_KEEP_DAYS=08": 9,
+	} {
+		t.Run(set, func(t *testing.T) {
+			e := setup(t)
+			e.database(1, 0)
+			big := e.fake("", 24*10, 1, 500)
+			for d := 1; d <= 9; d++ {
+				e.fake("", 24*d, 1, 0)
+			}
+			e.backup(0, []string{set}, "create")
+			if a := e.archives(); len(a) != want || a[0] != big || strings.Contains(e.stderr, "!!") {
+				t.Errorf("want %d with %s, kept %v\n%s", want, big, a, e.stderr)
+			}
+		})
+	}
+}
+
 func TestRestoreKeepsTheRestoredArchive(t *testing.T) {
 	e := setup(t)
 	e.database(1, 7)
 	old, big := e.fake("", 9, 2, 3), e.fake("", 8, 1, 500)
 	e.fake("", 2, 1, 0)
-	second := e.fake("", 1, 1, 0)
+	e.fake("", 1, 1, 0)
 	safety := e.backup(0, nil, "restore", old)
-	e.keeps(old, big, second, safety)
+	e.keeps(old, big, safety)
 	time.Sleep(1100 * time.Millisecond) // a later stamp than the safety backup's
 	e.keeps(big, safety, e.backup(0, nil, "create"))
 }
@@ -457,9 +477,9 @@ func TestRestoreByPathKeepsTheRestoredArchive(t *testing.T) {
 			e := setup(t)
 			e.database(1, 7)
 			old, big := e.fake("", 9, 2, 3), e.fake("", 8, 1, 500)
-			second := e.fake("", 1, 1, 0)
+			e.fake("", 1, 1, 0)
 			safety := e.backup(0, nil, "restore", strings.Replace(prefix, "DIR", e.dir, 1)+old)
-			e.keeps(old, big, second, safety)
+			e.keeps(old, big, safety)
 		})
 	}
 }
@@ -488,6 +508,20 @@ func TestEmptyLatestIsRefused(t *testing.T) {
 	}
 	e.backup(0, nil, "restore", empty) // by name it restores
 	e.holds("yt", 0, 0)
+}
+
+func TestEmptyLatestIsRefusedWhenOnlyAPreRestoreBackupHasData(t *testing.T) {
+	for _, hoursAgo := range []int{1, 3} { // newer and older than the empty one
+		e := setup(t)
+		e.database(1, 9)
+		e.fake("", 2, 0, 0)
+		full := e.fake("pre-restore-", hoursAgo, 1, 5)
+		e.backup(2, nil, "restore", "latest")
+		if !strings.Contains(e.stderr, "newest backup with data is "+full) {
+			t.Errorf("does not name the backup with data:\n%s", e.stderr)
+		}
+		e.holds("yt", 1, 9)
+	}
 }
 
 func TestRestoreTakesASafetyBackup(t *testing.T) {

@@ -204,7 +204,7 @@ and the one with the most user data (the biggest database dump that has accounts
 the 3rd newest if that one is among the 2. Hourly backups, ones you take by hand, tagged ones
 and the `pre-restore` safety copies all count, so **a tag does not protect a backup: copy one
 you want to keep out of the folder**. The backup just made is never deleted, nor is the one
-just restored (so there can be 4 until the next backup). The one with the most user data stays
+just restored (it takes the place of the 2nd newest). The one with the most user data stays
 even with `BACKUP_KEEP_LAST=1`. One that can't be read (damaged, wrong owner) is not counted
 and never deleted either: the log warns about it on every run until you look at it. To keep more history, raise
 `BACKUP_KEEP_LAST` or opt in with `BACKUP_KEEP_HOURS` (every backup that recent) or
@@ -247,8 +247,8 @@ to undo); closes the current database to new connections and swaps the restored 
 with both renames in one transaction; then checks every table has the rows the backup has -
 on a failure the old database is put back. If the current data can't be dumped (damaged),
 the old database is kept as `yt_broken_<time>` instead; if there is no database at all, it
-restores without a safety backup. `latest` is refused when it has no user data and an
-older backup does - restore by name. Start the backend again whatever the outcome.
+restores without a safety backup. `latest` is refused when it has no user data and
+another backup (a `pre-restore` one too) does - restore by name. Start the backend again whatever the outcome.
 
 Backups from before this format - `tierlistfm-*.sql.gz` and the old backup service's
 `last/`, `daily/`, `weekly/` and `monthly/` folders - still show in the list and restore

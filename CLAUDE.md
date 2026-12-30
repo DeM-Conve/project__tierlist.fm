@@ -413,7 +413,7 @@ No shell scripts (the owner's call): tooling is Go in `tools/`, or one documente
   `pre-restore` ones included - the 2 newest plus the one with the most user data (biggest
   `db.sql` among those with accounts), or the 3rd newest if that is one of the 2. Never
   deleted: the archive just created, the one with the most user data (whatever
-  `BACKUP_KEEP_LAST`), the one just restored (so there can be 4 until the next backup),
+  `BACKUP_KEEP_LAST`), the one just restored (counted in the 3),
   unreadable archives (warned about, not counted) and files that don't match the archive name. A refused
   delete only warns: the backup still succeeds. Opt-in
   `BACKUP_KEEP_HOURS/DAYS/WEEKS/MONTHS` (0) only keep more. Old backups (`tierlistfm-*.sql.gz`, the retired

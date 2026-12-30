@@ -320,13 +320,13 @@ cmd_verify() {
 allow_connections() { psql_ -d postgres -c "ALTER DATABASE $(sql_ident "$1") WITH ALLOW_CONNECTIONS true" >/dev/null; }
 terminate() { psql_ -d postgres -At -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $(sql_lit "$1") AND pid <> pg_backend_pid()" >/dev/null; }
 
-# Contract section 5, step 0: "latest" with no user data is not restored over an older
-# backup that has some - that takes its name.
+# Contract section 5, step 0: "latest" with no user data is not restored while another
+# backup, a pre-restore one too, has some - that takes its name.
 refuse_empty_latest() { # $1 = the name "latest" resolved to
-  local name tag
+  local name
   [ "$(archive_user_rows "$1")" = 0 ] || return 0
-  while IFS=$'\t' read -r _ name _ _ tag; do
-    [ "$tag" != pre-restore ] && [ "$name" != "$1" ] || continue
+  while IFS=$'\t' read -r _ name _; do
+    [ "$name" != "$1" ] || continue
     case "$name" in *.tar.gz) [ "$(archive_user_rows "$name")" != 0 ] || continue ;; esac
     die 2 "latest ($1) has no user data; the newest backup with data is $name - restore it by name"
   done < <(list_all)
@@ -437,8 +437,8 @@ user_data_size() {
 }
 
 # Runs after every new backup. Keeps BACKUP_KEEP_LAST archives in all, tagged and
-# pre-restore ones included: the new one, the one with the most user data (the newest of
-# equals; kept even if BACKUP_KEEP_LAST is 1) and the next newest. Optional additions
+# pre-restore ones included: the new one, the one just restored, the one with the most user
+# data (the newest of equals), all three whatever BACKUP_KEEP_LAST is, and the next newest. Optional additions
 # (0 = off): every archive younger than BACKUP_KEEP_HOURS, and the newest one per day / ISO
 # week / month for the newest BACKUP_KEEP_DAYS days, _WEEKS weeks and _MONTHS months that
 # have backups. Never deletes $1 (the archive just created, counted as the newest whatever
@@ -447,11 +447,15 @@ user_data_size() {
 retention() {
   local created="$1" restored="${2:-}"
   local kl="${BACKUP_KEEP_LAST:-3}" kh="${BACKUP_KEEP_HOURS:-0}" kd="${BACKUP_KEEP_DAYS:-0}" kw="${BACKUP_KEEP_WEEKS:-0}" km="${BACKUP_KEEP_MONTHS:-0}"
-  local v
-  for v in "$kl" "$kh" "$kd" "$kw" "$km"; do
-    [[ "$v" =~ ^(0|[1-9][0-9]*)$ ]] || { log "!! Retention skipped: BACKUP_KEEP_LAST/_HOURS/_DAYS/_WEEKS/_MONTHS must be whole numbers"; return 0; }
+  local n v
+  for n in kl kh kd kw km; do
+    v="${!n}"
+    [[ "$v" =~ ^[0-9]+$ ]] || { log "!! Retention skipped: BACKUP_KEEP_LAST/_HOURS/_DAYS/_WEEKS/_MONTHS must be whole numbers"; return 0; }
+    while [[ "$v" == 0?* ]]; do v="${v#0}"; done   # bash reads 08 as octal
+    [ "${#v}" -le 9 ] || v=999999999               # and can't compare numbers over 64 bits
+    printf -v "$n" %s "$v"
   done
-  local e name d w m n nd=0 nw=0 nm=0 now size max=0 most=""
+  local e name d w m nd=0 nw=0 nm=0 now size max=0 most=""
   local -a names=("$created")
   local -A epoch=() keep=() seen_d=() seen_w=() seen_m=()
   while IFS=$'\t' read -r e name _; do
@@ -470,13 +474,14 @@ retention() {
 
   keep[$created]=1
   [ -z "$most" ] || keep[$most]=1
+  # Counted before the other places are filled; an old-format or unreadable one takes none.
+  if [ -n "$restored" ] && [ -n "${epoch[$restored]:-}" ]; then keep[$restored]=1; fi
   n="${#keep[@]}"
   for name in "${names[@]}"; do   # the next newest fill the other places
     [ "$n" -lt "$kl" ] || break
     [ -z "${keep[$name]:-}" ] || continue
     keep[$name]=1; n=$((n + 1))
   done
-  [ -z "$restored" ] || keep[$restored]=1
 
   now="$(date +%s)"
   for name in "${names[@]}"; do
