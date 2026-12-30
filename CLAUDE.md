@@ -621,7 +621,7 @@ ask the user rather than guess. Tick items there as they land.
   when you do, so it's clear it wasn't just the lazy default. The user has said this
   multiple times; reaching for `className`+`App.css` first, or "as well as" a library
   prop instead of "instead of" it, is the specific mistake to stop making.
-- **The repo is public open source** at
+- **The repo is public and source-available (BSL 1.1, not open source)** at
   `https://github.com/DeM-Conve/project__tierlist.fm` (the user's explicit
   call: "use proper git strategy from now on for oss repo"). The product is
   **Tierlist.fm** everywhere - `project__yt` was a temporary name and is gone

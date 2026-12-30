@@ -188,7 +188,7 @@ ranking without re-entering everything somewhere else.
   (tests run locally), backend line coverage >= 80%, a bug fix comes with a failing-first
   test, `docs/features.md` is the no-regression checklist for any redesign.
 
-### R18. Open source, maintainer-controlled history
+### R18. Source-available, maintainer-controlled history
 
 - Public repo, Business Source License 1.1 (free personal non-commercial self-hosting;
   each version becomes MIT four years after release; change date 2033-01-01).
