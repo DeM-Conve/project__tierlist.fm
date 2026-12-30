@@ -30,6 +30,11 @@ while [ $# -gt 0 ]; do
 done
 [ "${RESTORE_CONFIRM:-}" = "$project" ] && yes=true   # the older way to say --yes
 
+# user_rows in a backup's manifest; empty when unknown (older formats, unreadable).
+user_rows() {
+  tar -xzOf "$backups/$1" backup-info.txt 2>/dev/null | sed -n 's/^user_rows=\([0-9][0-9]*\)$/\1/p' || true
+}
+
 # --- The db must be up (on a new machine: start just the db) -------------------
 if [ -z "$(running db)" ]; then
   log "==> The db of project '$project' isn't running - starting it"
@@ -45,8 +50,18 @@ fi
 
 # --- Which backup: a name in BACKUP_LOCATION, a path to one, or latest ----------
 if [ -z "$name" ] || [ "$name" = latest ]; then
-  name="$(backup_cmd list | awk -F'\t' '$4 != "pre-restore" { print $1; exit }')"
+  list="$(backup_cmd list)" || die "Could not list the backups"
+  name="$(awk -F'\t' '$4 != "pre-restore" && !found { print $1; found = 1 }' <<<"$list")"
   [ -n "$name" ] || die "No backups in $backups (BACKUP_LOCATION)"
+  # Section 5, step 0: an empty "latest" is not restored over a backup with data.
+  if [ "$(user_rows "$name")" = 0 ]; then
+    while IFS=$'\t' read -r other _ _ tag; do
+      [ "$tag" != pre-restore ] && [ "$other" != "$name" ] || continue
+      [ "$(user_rows "$other")" != 0 ] || continue
+      log "!! latest ($name) has no user data; the newest backup with data is $other - restore it by name"
+      exit 2
+    done <<<"$list"
+  fi
 elif [ -e "$name" ]; then
   abs="$(readlink -f "$name")"; dir="$(readlink -f "$backups")"
   case "$abs" in
@@ -106,9 +121,9 @@ restart
 
 case "$code" in
   0) log "==> Restored project '$project' from $name"
-     log "    Undo with: scripts/restore.sh $safety"
+     [ -z "$safety" ] || log "    Undo with: scripts/restore.sh $safety"
      [ -n "$(running backend)" ] || log "    The app isn't running - start it: docker compose up -d"
-     echo "$safety" ;;
+     [ -z "$safety" ] || echo "$safety" ;;
   4) log "!! The restore failed and was rolled back - the old data is in place${safety:+ (safety backup: $safety)}"; exit 4 ;;
   3) log "!! $name did not pass the check - nothing was changed"; exit 3 ;;
   *) log "!! The restore failed (exit $code) - see the messages above"; exit 1 ;;

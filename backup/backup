@@ -115,6 +115,7 @@ do_create() { # $1 = tag (may be empty); prints the archive's name
     echo "user_rows=$(dump_user_rows "$out/db.sql")"
     echo "sha256.db.sql=$(sha256sum "$out/db.sql" | cut -d' ' -f1)"
   } > "$out/backup-info.txt"
+  grep -Eq '^sha256\.db\.sql=[0-9a-f]{64}$' "$out/backup-info.txt" || die 1 "could not write the manifest - not keeping the dump"
   tmp="$DIR/.$name.partial"
   tar -C "$out" -czf "$tmp" backup-info.txt db.sql && gzip -t "$tmp" \
     || { rm -f "$tmp"; die 1 "could not write $DIR/$name"; }
@@ -193,7 +194,8 @@ cmd_list() {
 resolve() {
   local n="$1"
   if [ "$n" = latest ]; then
-    n="$(list_all | awk -F'\t' '$5 != "pre-restore" { print $2; exit }')"
+    # No early exit: it would break the pipe, and pipefail would fail the restore.
+    n="$(list_all | awk -F'\t' '$5 != "pre-restore" && !found { print $2; found = 1 }')"
     [ -n "$n" ] || die 1 "no backups in $DIR"
     echo "$n"; return
   fi
@@ -250,12 +252,18 @@ unpack() {
 }
 
 drop_db() { psql_ -d postgres -c "DROP DATABASE IF EXISTS $(sql_ident "$1") WITH (FORCE)" >/dev/null; }
-db_exists() { [ "$(psql_ -d postgres -At -c "SELECT 1 FROM pg_database WHERE datname = $(sql_lit "$1")")" = 1 ]; }
+# A failed query is not "no such database": it stops here.
+db_exists() {
+  local r
+  r="$(psql_ -d postgres -At -c "SELECT 1 FROM pg_database WHERE datname = $(sql_lit "$1")")" \
+    || die 1 "could not ask Postgres whether database '$1' exists"
+  [ "$r" = 1 ]
+}
 
 # Loads SQL_FILE into a new database $1 (replacing one of that name).
 load_into() {
-  drop_db "$1"
-  psql_ -d postgres -c "CREATE DATABASE $(sql_ident "$1")" >/dev/null
+  drop_db "$1" || return 1
+  psql_ -d postgres -c "CREATE DATABASE $(sql_ident "$1")" >/dev/null || return 1
   psql_ -d "$1" --single-transaction -f "$SQL_FILE" >/dev/null
 }
 
@@ -301,26 +309,49 @@ cmd_verify() {
 allow_connections() { psql_ -d postgres -c "ALTER DATABASE $(sql_ident "$1") WITH ALLOW_CONNECTIONS true" >/dev/null; }
 terminate() { psql_ -d postgres -At -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $(sql_lit "$1") AND pid <> pg_backend_pid()" >/dev/null; }
 
+# Contract section 5, step 0: "latest" with no user data is not restored over an older
+# backup that has some - that takes its name.
+refuse_empty_latest() { # $1 = the name "latest" resolved to
+  local name tag
+  [ "$(archive_user_rows "$1")" = 0 ] || return 0
+  while IFS=$'\t' read -r _ name _ _ tag; do
+    [ "$tag" != pre-restore ] && [ "$name" != "$1" ] || continue
+    case "$name" in *.tar.gz) [ "$(archive_user_rows "$name")" != 0 ] || continue ;; esac
+    die 2 "latest ($1) has no user data; the newest backup with data is $name - restore it by name"
+  done < <(list_all)
+}
+
 cmd_restore() {
   [ $# -eq 1 ] || usage
-  local name new old safety
+  local name new old safety="" current=true keep_old=false
   lock
   name="$(resolve "$1")"
+  [ "$1" != latest ] || refuse_empty_latest "$name"
   wait_db
   new="${DB}_restoring"
   old="${DB}_before_restore"
   check_into "$name" "$new"
-  log "==> Safety backup of the current data"
-  if db_exists "$DB"; then
-    safety="$(do_create pre-restore)" || { drop_db "$new" || true; die 1 "the safety backup failed - nothing was changed"; }
+  if ! db_exists "$DB"; then
+    log "==> There is no database '$DB' now - no safety backup to take"
+    current=false
   else
-    die 1 "database '$DB' does not exist - nothing to restore over"
+    log "==> Safety backup of the current data"
+    if ! safety="$(do_create pre-restore)"; then
+      # The current data can't be dumped (damaged?): keep the database itself instead.
+      safety="" keep_old=true
+      old="${DB}_broken_$(date +%Y%m%d%H%M%S)"
+      log "!! The current data could not be dumped - keeping it as database '$old' instead"
+    fi
   fi
   log "==> Swapping the restored database in (the old one is kept until the new one checks out)"
-  drop_db "$old"
-  # No new connections to the current database, end the open ones, then both renames in
-  # one transaction: either both happen or neither does.
-  if ! psql_ -d postgres >/dev/null <<SQL
+  if ! $current; then
+    psql_ -d postgres -c "ALTER DATABASE $(sql_ident "$new") RENAME TO $(sql_ident "$DB")" >/dev/null \
+      || die 1 "could not put the restored database in place (it is in '$new')"
+  else
+    $keep_old || drop_db "$old"
+    # No new connections to the current database, end the open ones, then both renames in
+    # one transaction: either both happen or neither does.
+    if ! psql_ -d postgres >/dev/null <<SQL
 ALTER DATABASE $(sql_ident "$DB") WITH ALLOW_CONNECTIONS false;
 SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname = $(sql_lit "$DB") AND pid <> pg_backend_pid();
 BEGIN;
@@ -328,27 +359,39 @@ ALTER DATABASE $(sql_ident "$DB") RENAME TO $(sql_ident "$old");
 ALTER DATABASE $(sql_ident "$new") RENAME TO $(sql_ident "$DB");
 COMMIT;
 SQL
-  then
-    allow_connections "$DB" || true
-    drop_db "$new" || true
-    die 1 "could not swap the restored database in (is something still connected?) - nothing was changed"
+    then
+      allow_connections "$DB" || true
+      drop_db "$new" || true
+      die 1 "could not swap the restored database in (is something still connected?) - nothing was changed"
+    fi
   fi
   if rows_match "$DB"; then
-    drop_db "$old"
-    log "==> Restored $name (format $A_FORMAT). Undo with: backup restore $safety"
-    echo "$safety"
+    if $keep_old; then
+      log "==> Restored $name (format $A_FORMAT). The old data is still in database '$old'"
+      log "    (ALTER DATABASE $old WITH ALLOW_CONNECTIONS true; to look at it)"
+    else
+      ! $current || drop_db "$old"
+      log "==> Restored $name (format $A_FORMAT).${safety:+ Undo with: backup restore $safety}"
+    fi
+    [ -z "$safety" ] || echo "$safety"
     return 0
   fi
   log "!! The restored database did not check out - rolling back"
   if db_exists "$DB"; then
     terminate "$DB"; drop_db "$DB" || true
   fi
-  psql_ -d postgres -c "ALTER DATABASE $(sql_ident "$old") RENAME TO $(sql_ident "$DB")" >/dev/null \
-    && allow_connections "$DB" \
-    || die 1 "ROLLBACK FAILED: the old data is in database '$old'; the safety backup is $safety"
+  if $current; then
+    psql_ -d postgres -c "ALTER DATABASE $(sql_ident "$old") RENAME TO $(sql_ident "$DB")" >/dev/null \
+      && allow_connections "$DB" \
+      || die 1 "ROLLBACK FAILED: the old data is in database '$old'${safety:+; the safety backup is $safety}"
+  fi
   drop_db "$new" || true
-  log "==> Rolled back: the old data is in place (safety backup: $safety)"
-  echo "$safety"
+  if $current; then
+    log "==> Rolled back: the old data is in place${safety:+ (safety backup: $safety)}"
+  else
+    log "==> Rolled back: there is no database '$DB', as before"
+  fi
+  [ -z "$safety" ] || echo "$safety"
   exit 4
 }
 
@@ -374,8 +417,20 @@ newest_with_data() {
   done < <(list_contract)
 }
 
-# Keeps the newest BACKUP_KEEP_LAST untagged archives and the newest untagged archive with
-# user data. Optional additions (0 = off): every untagged archive younger than
+# The untagged archive with the biggest dump (the newest of equals). user_rows counts only
+# accounts, so after a data loss a near-empty database still "has data"; its dump is small.
+biggest() {
+  local name tag size max=0 best=""
+  while IFS=$'\t' read -r _ name _ _ tag; do
+    [ -z "$tag" ] || continue
+    size="$(tar -tvzf "$DIR/$name" db.sql 2>/dev/null | awk '{ print $3 }')" || continue
+    if [ "${size:-0}" -gt "$max" ]; then max="$size"; best="$name"; fi
+  done < <(list_contract)
+  echo "$best"
+}
+
+# Keeps the newest BACKUP_KEEP_LAST untagged archives, the newest untagged archive with
+# user data and the one with the most data. Optional additions (0 = off): every untagged archive younger than
 # BACKUP_KEEP_HOURS, and the newest untagged one per day / ISO week / month for the newest
 # BACKUP_KEEP_DAYS days, _WEEKS weeks and _MONTHS months that have backups.
 # Tagged archives and older-format files are never deleted.
@@ -385,10 +440,11 @@ retention() {
   for v in "$kl" "$kh" "$kd" "$kw" "$km"; do
     [[ "$v" =~ ^[0-9]+$ ]] || { log "!! Retention skipped: BACKUP_KEEP_LAST/_HOURS/_DAYS/_WEEKS/_MONTHS must be whole numbers"; return 0; }
   done
-  local e name tag d w m keep nl=0 nd=0 nw=0 nm=0 now protect
+  local e name tag d w m keep nl=0 nd=0 nw=0 nm=0 now protect most
   local -A seen_d=() seen_w=() seen_m=()
   now="$(date +%s)"
   protect="$(newest_with_data)"
+  most="$(biggest)"
   while IFS=$'\t' read -r e name _ _ tag; do
     [ -z "$tag" ] || continue
     d="$(date -d "@$e" +%Y-%m-%d)"; w="$(date -d "@$e" +%G-%V)"; m="$(date -d "@$e" +%Y-%m)"
@@ -396,6 +452,7 @@ retention() {
     if [ "$nl" -lt "$kl" ]; then nl=$((nl + 1)); keep=true; fi
     [ $((now - e)) -lt $((kh * 3600)) ] && keep=true
     [ "$name" = "$protect" ] && keep=true
+    [ "$name" = "$most" ] && keep=true
     if [ -z "${seen_d[$d]:-}" ] && [ "$nd" -lt "$kd" ]; then seen_d[$d]=1; nd=$((nd + 1)); keep=true; fi
     if [ -z "${seen_w[$w]:-}" ] && [ "$nw" -lt "$kw" ]; then seen_w[$w]=1; nw=$((nw + 1)); keep=true; fi
     if [ -z "${seen_m[$m]:-}" ] && [ "$nm" -lt "$km" ]; then seen_m[$m]=1; nm=$((nm + 1)); keep=true; fi

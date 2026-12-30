@@ -203,7 +203,9 @@ the last 3 backups (`BACKUP_KEEP_LAST`). To keep more history, opt in with
 (the newest per day / week / month); all are 0 (off) by default and add to the last 3.
 The newest backup that has user data
 (`user_rows` above 0, or an older archive without the key) is always kept, so a fresh empty
-install can't thin away your real backups. While `app_user` is empty (nobody has signed in
+install can't thin away your real backups. So is the one with the biggest database dump:
+after a data loss, signing in again makes new backups "have data" although they are nearly
+empty. While `app_user` is empty (nobody has signed in
 yet) the hourly run logs `no user data yet - skipping scheduled backup` and neither backs up
 nor thins; a backup you take by hand is still made. A run missed
 while the machine was off or asleep is not made up; the next one runs within the hour.
@@ -222,6 +224,7 @@ scripts/backup.sh                     # take one now, while it runs; prints its 
 scripts/backup.sh --tag before-upgrade   # a tagged one, kept until you delete it
 scripts/restore.sh                    # restore the newest backup (asks first)
 scripts/restore.sh --list             # every backup, newest first
+scripts/test-backup.sh                # tests of the backup code (no Docker or database)
 scripts/restore.sh tierlist.fm-20261121-030000.tar.gz --yes   # an older one, without asking
 ```
 
@@ -230,7 +233,10 @@ changes nothing) and asks (`--yes` skips that), then stops the backend; the back
 takes a safety backup of the current data (`tierlist.fm-pre-restore-<time>.tar.gz`, which
 `latest` never picks; restore it to undo), closes the current database to new connections
 and swaps the restored one in with both renames in one transaction, then checks every
-table has the rows the backup has - on a failure the old database is put back. Then the
+table has the rows the backup has - on a failure the old database is put back. If the
+current data can't be dumped (damaged), the old database is kept as `yt_broken_<time>`
+instead; if there is no database at all, it restores without a safety backup. `latest` is
+refused when it has no user data and an older backup does - restore by name. Then the
 backend starts again. Restarting the backend logs everyone out. `scripts/deploy.sh` takes
 a backup before every deploy.
 

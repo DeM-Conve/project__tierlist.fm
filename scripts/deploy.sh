@@ -36,7 +36,9 @@ fi
 echo "==> All tests passed - deploying"
 # Every deploy gets a restore point (scripts/restore.sh <name> to go back),
 # taken by this checkout's backup image (built first, so it is never a stale one).
-if [ -n "$(running db)" ]; then
+# Asked directly, not through running(): if Docker can't say, don't deploy without one.
+db="$("${compose[@]}" ps --status running -q db)"
+if [ -n "$db" ]; then
   "${compose[@]}" build backup
   scripts/backup.sh
 fi
