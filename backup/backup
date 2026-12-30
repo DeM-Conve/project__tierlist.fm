@@ -331,6 +331,11 @@ cmd_restore() {
   new="${DB}_restoring"
   old="${DB}_before_restore"
   check_into "$name" "$new"
+  # A DROP DATABASE that was cut short leaves a database Postgres can only drop.
+  if [ "$(psql_ -d postgres -At -c "SELECT datconnlimit FROM pg_database WHERE datname = $(sql_lit "$DB")")" = -2 ]; then
+    log "!! Database '$DB' is invalid (an interrupted DROP DATABASE) - dropping it"
+    drop_db "$DB" || die 1 "could not drop the invalid database '$DB'"
+  fi
   if ! db_exists "$DB"; then
     log "==> There is no database '$DB' now - no safety backup to take"
     current=false

@@ -88,13 +88,27 @@ func psql(args []string) int {
 		b, _ := os.ReadFile(path(db))
 		return copyRows(b)
 	}
+	invalid := func(name string) bool {
+		b, _ := os.ReadFile(path(name))
+		return bytes.HasPrefix(b, []byte("INVALID\n"))
+	}
 	for _, q := range strings.Split(query, "\n") {
+		// Postgres refuses every ALTER of an invalid database.
+		if strings.HasPrefix(q, `ALTER DATABASE "yt" `) && invalid("yt") {
+			return 3
+		}
 		if m := datname.FindStringSubmatch(q); m != nil && strings.HasPrefix(q, "SELECT 1") {
 			if os.Getenv("FAIL_QUERY") != "" {
 				return 2
 			}
 			if _, err := os.Stat(path(m[1])); err == nil {
 				fmt.Println(1)
+			}
+		} else if m != nil && strings.HasPrefix(q, "SELECT datconnlimit") {
+			if invalid(m[1]) {
+				fmt.Println(-2)
+			} else if _, err := os.Stat(path(m[1])); err == nil {
+				fmt.Println(-1)
 			}
 		} else if m := createDB.FindStringSubmatch(q); m != nil {
 			if os.WriteFile(path(m[1]), nil, 0o600) != nil {
@@ -146,7 +160,7 @@ func pgDump(args []string) int {
 		return 1
 	}
 	b, err := os.ReadFile(filepath.Join(os.Getenv("DBS"), db))
-	if err != nil || os.WriteFile(out, b, 0o600) != nil {
+	if err != nil || bytes.HasPrefix(b, []byte("INVALID\n")) || os.WriteFile(out, b, 0o600) != nil {
 		return 1
 	}
 	return 0
@@ -372,4 +386,13 @@ func TestFailedQueryStopsTheRestore(t *testing.T) {
 		t.Errorf("read as 'no database':\n%s", e.stderr)
 	}
 	e.holds("yt", 1, 7)
+}
+
+func TestRestoreOverAnInvalidDatabase(t *testing.T) {
+	e := setup(t)
+	e.must(os.WriteFile(filepath.Join(e.dbs, "yt"), []byte("INVALID\n"), 0o600))
+	if safety := e.backup(0, nil, "restore", e.fake(1, 2, 3)); safety != "" {
+		t.Errorf("safety backup %q of an invalid database", safety)
+	}
+	e.holds("yt*", 2, 3) // and nothing is kept beside it
 }
