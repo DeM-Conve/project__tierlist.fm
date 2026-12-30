@@ -46,7 +46,7 @@ browser ── one origin ──► frontend container (nginx)
 | `frontend/src/*.js(x)` (root) | Pure logic modules with tests next to them: `naming.js`, `tiers.js`, `tierLabels.js`, `todoLists.js`, `syncPlan.js`, `syncCache.js` (cache patching around a push), `syncStatus.js`, `transfers.js`, `boardRename.js`, `queueTimeline.js`, `shortcuts.js`, `themes.js`, `settings.js` (device prefs), `tierActions.jsx` (every tier edit), `songMenu.jsx`, `boardMenu.jsx`, `upLevel.js` |
 | `backend/src/main/java/fm/tierlist/` | `config/` (security, YouTube HTTP client + connection pool `YoutubeConfig`, per-request timeouts `YoutubeTimeouts`), `controller/` (YouTube proxy endpoints, batch runner `YoutubeBatch`, error mapping `YoutubeError` / `YoutubeErrorHandler`), `settings/`, `user/`, `duel/` (+ `duel/engine/`, plain Java) |
 | `backend/src/main/resources/db/migration/` | Flyway migrations (`V1__schema.sql`, `V2__activity_item_duels.sql`, `V3__duel_tier_borders.sql`) |
-| `scripts/` | `deploy.sh` (test-gated deploy), `backup.sh`, `restore.sh`, shared `common.sh` |
+| `tools/` | Go: `deploy/` (test-gated deploy), `backuptest/` (tests of `backup/backup`) |
 | `backup/` | The backup image (`Dockerfile`, the `backup` command: create, list, verify, restore, run) |
 | `docker-compose.yml` / `docker-compose.dev.yml` | Self-host stack / live-reload dev stack |
 | `docs/` | This file, `features.md`, `requirements.md`, `status.md`, `qa-pass.md`, `screenshots/` |

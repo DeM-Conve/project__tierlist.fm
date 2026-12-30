@@ -11,5 +11,5 @@ target/
 .vscode/
 .idea/
 
-# Database dumps (scripts/backup.sh and the compose backup service)
+# Database dumps (the compose backup service)
 backups/

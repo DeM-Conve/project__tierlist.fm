@@ -75,8 +75,8 @@ services:
   # tierlist.fm-YYYYmmdd-HHMMSS.tar.gz (mode 0600), keeping the last 3 (BACKUP_KEEP_LAST),
   # so hourly runs don't pile up. No scheduled backup while app_user is still empty.
   # The database is the app's whole state, so one dump is a full backup.
-  # By hand: docker compose run --rm --no-deps backup backup create|list|verify|restore
-  # (or scripts/backup.sh, scripts/restore.sh [name|latest]).
+  # By hand: docker compose exec backup backup create|list|verify|restore
+  # (stop `backend` around a restore), or hl backup / hl restore.
   backup:
     build: ./backup
     restart: unless-stopped

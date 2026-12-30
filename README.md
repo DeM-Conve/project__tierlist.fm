@@ -220,42 +220,39 @@ is root's) and set `PUID` / `PGID` so the files are yours. Copy that folder to a
 or machine now and then.
 
 ```bash
-scripts/backup.sh                     # take one now, while it runs; prints its name
-scripts/backup.sh --tag before-upgrade   # a tagged one, kept until you delete it
-scripts/restore.sh                    # restore the newest backup (asks first)
-scripts/restore.sh --list             # every backup, newest first
-scripts/test-backup.sh                # tests of the backup code (no Docker or database)
-scripts/restore.sh tierlist.fm-20261121-030000.tar.gz --yes   # an older one, without asking
+docker compose exec backup backup create                      # take one now, while it runs; prints its name
+docker compose exec backup backup create --tag before-upgrade # a tagged one, kept until you delete it
+docker compose exec backup backup list                        # name, size, created (UTC), tag
+docker compose exec backup backup verify <name>               # check one; changes nothing
 ```
 
-`restore.sh` checks the backup first by loading it into a scratch database (a broken file
-changes nothing) and asks (`--yes` skips that), then stops the backend; the backup service
-takes a safety backup of the current data (`tierlist.fm-pre-restore-<time>.tar.gz`, which
-`latest` never picks; restore it to undo), closes the current database to new connections
-and swaps the restored one in with both renames in one transaction, then checks every
-table has the rows the backup has - on a failure the old database is put back. If the
-current data can't be dumped (damaged), the old database is kept as `yt_broken_<time>`
-instead; if there is no database at all, it restores without a safety backup. `latest` is
-refused when it has no user data and an older backup does - restore by name. Then the
-backend starts again. Restarting the backend logs everyone out. `scripts/deploy.sh` takes
-a backup before every deploy.
-
-Backups from before this format - `tierlistfm-*.sql.gz` from an older `scripts/backup.sh`
-and the old backup service's `last/`, `daily/`, `weekly/` and `monthly/` folders - still
-show in the list and restore the same way (`scripts/restore.sh daily/yt-20261011.sql.gz`).
-Nothing deletes them; remove them yourself once you no longer need them.
-
-The same commands without the scripts (the backup service follows a small
-[backup contract](https://github.com/DeM-Conve/project__hl/blob/main/docs/backup-contract.md)):
+To restore, stop the backend, restore, start it again (restarting it logs everyone out):
 
 ```bash
-docker compose run --rm --no-deps backup backup create [--tag <tag>]   # prints the name
-docker compose run --rm --no-deps backup backup list      # name, size, created (UTC), tag
-docker compose run --rm --no-deps backup backup verify <name>
 docker compose stop backend
-docker compose run --rm --no-deps backup backup restore <name|latest>
+docker compose exec backup backup restore latest   # or a name from `backup list`
 docker compose start backend
 ```
+
+It does not ask first. It checks the backup by loading it into a scratch database (a
+broken file changes nothing); takes a safety backup of the current data
+(`tierlist.fm-pre-restore-<time>.tar.gz`, which `latest` never picks; restore it by name
+to undo); closes the current database to new connections and swaps the restored one in
+with both renames in one transaction; then checks every table has the rows the backup has -
+on a failure the old database is put back. If the current data can't be dumped (damaged),
+the old database is kept as `yt_broken_<time>` instead; if there is no database at all, it
+restores without a safety backup. `latest` is refused when it has no user data and an
+older backup does - restore by name. Start the backend again whatever the outcome.
+
+Backups from before this format - `tierlistfm-*.sql.gz` and the old backup service's
+`last/`, `daily/`, `weekly/` and `monthly/` folders - still show in the list and restore
+the same way (`backup restore daily/yt-20261011.sql.gz`). Nothing deletes them; remove
+them yourself once you no longer need them.
+
+With [hl](https://github.com/DeM-Conve/project__hl), `hl backup tierlist.fm` and
+`hl restore tierlist.fm [name|latest]` do the same (the restore asks first and stops and
+starts the backend itself). The backup service follows hl's
+[backup contract](https://github.com/DeM-Conve/project__hl/blob/main/docs/backup-contract.md).
 
 **Not in a backup: `.env`** - your Google client secret and database password. Keep a copy
 of it somewhere safe (a password manager) yourself.
@@ -264,14 +261,10 @@ of it somewhere safe (a password manager) yourself.
 `./backups/`, then:
 
 ```bash
-scripts/restore.sh latest --yes   # starts just the db, restores into it
-docker compose up -d --build      # then the app; migrations bring an older backup up to date
+docker compose up -d --build --wait backup   # just the db and the backup service
+docker compose exec backup backup restore latest
+docker compose up -d --build                 # then the app; migrations bring an older backup up to date
 ```
-
-The scripts (`backup.sh`, `restore.sh` and `deploy.sh`) act on the same project `docker compose` would: they honour
-`COMPOSE_PROJECT_NAME`, `COMPOSE_FILE` and `COMPOSE_ENV_FILES`, and read `BACKUP_LOCATION`
-from the environment before `.env` - so a tool that runs the app under its own project name
-or with an extra compose file can call them with the same variables.
 
 <details>
 <summary>Development setup, tests, running without Docker</summary>
@@ -287,6 +280,20 @@ Backend tests - unit + integration against a throwaway Postgres (needs Docker):
 
 ```bash
 cd backend && mvn verify
+```
+
+Tests of the backup program and the deploy command (Go 1.21+, bash, GNU date/tar, flock;
+no Docker or database):
+
+```bash
+go -C tools test ./...
+```
+
+Deploying with every test run first, a backup taken before the containers change and the
+served bundle checked afterwards (needs Go, Node and Docker):
+
+```bash
+go -C tools run ./deploy             # or: go -C tools run ./deploy frontend
 ```
 
 Without Docker - the backend needs a Postgres at `localhost:5432` (db/user/password `yt`;

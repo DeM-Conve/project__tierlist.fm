@@ -184,7 +184,7 @@ ranking without re-entering everything somewhere else.
 
 ### R17. Quality gates
 
-- The user's calls: **tests gate every deploy** (`scripts/deploy.sh`), no CI pipeline
+- The user's calls: **tests gate every deploy** (`go -C tools run ./deploy`), no CI pipeline
   (tests run locally), backend line coverage >= 80%, a bug fix comes with a failing-first
   test, `docs/features.md` is the no-regression checklist for any redesign.
 
@@ -246,7 +246,7 @@ numbering, staged moves when opening another board, ...); those are tracked in
 7. **Mobile.** Phones get a drawer sidebar and compact layouts, but no requirement says
    how much of the app must work on a phone (e.g. duels, drag-and-drop).
 8. **Which deploy path is canonical for the maintainer's own instance?**
-   `scripts/deploy.sh` (the documented, test-gated way to ship) starts the standalone
+   `go -C tools run ./deploy` (the documented, test-gated way to ship) starts the standalone
    `tierlistfm` Compose project and checks the bundle served on
    `localhost:TIERLIST_PORT`. An instance run by an external runner (e.g. a homelab tool
    that uses its own Compose project name, a proxy and a sub-path) isn't what the script

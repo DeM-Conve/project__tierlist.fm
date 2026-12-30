@@ -25,7 +25,7 @@ questions it raised are in [`qa-pass.md`](qa-pass.md).
 - **Schema**: Flyway `V1` (live data) + `V2` (Duels activity-bar item) + `V3` (duel
   tier borders on `user_settings`).
 - **Not released**: no `vX.Y.Z` tag yet; ask before cutting the first.
-- **No CI**: tests run locally and gate `scripts/deploy.sh`.
+- **No CI**: tests run locally and gate `go -C tools run ./deploy`.
 
 ## Engineering backlog
 

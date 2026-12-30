@@ -102,7 +102,7 @@ boards, the pending bar, the player, the rail and YouTube agreeing with each oth
   remember the leftover delete on this device - it's part of the saved draft (`fix/board-drafts`;
   the test "added but not removed, then reloaded before the retry" passes). A different browser
   still auto-dedupes it the documented way.
-- [!] `scripts/restore.sh` run without hl's COMPOSE_* variables restores into a fresh standalone db, not hl's - refuse when no project is set and an `hl-*` project is running?
+- [x] Restore without hl's COMPOSE_* variables could target a fresh standalone db - moot: `restore.sh` is gone; restore with `hl restore`, or `docker compose exec` in the running project
 - [!] Add songs: Enter always means "listen", even on a focused button - pass Enter through after Tab (keyboard focus) only?
 - [!] Pasting non-link text outside a text box is silently ignored - show a message everywhere?
 - [x] Add songs page was capped at 1100px wide (against "pages are full width"). Decided: full

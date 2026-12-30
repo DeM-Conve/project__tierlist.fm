@@ -33,9 +33,13 @@ cd frontend && npm test && npx oxlint     # frontend tests + lint
 cd frontend && npm run dev                # Vite dev server (proxies /api to localhost:48123)
 cd backend && mvn verify                  # backend unit + Testcontainers ITs + 80% coverage gate (needs Docker)
 docker compose -f docker-compose.dev.yml up   # live-reload stack
-scripts/deploy.sh [frontend]              # the only way to ship: all tests, build, Compose, served-bundle check
-scripts/backup.sh / scripts/restore.sh    # database backup / restore
+go -C tools run ./deploy [frontend]       # the only way to ship: all tests, build, backup, Compose, served-bundle check
+go -C tools test ./...                    # tests of backup/backup and the deploy command
+docker compose exec backup backup create|list|verify|restore    # database backup / restore (README)
 ```
+
+No shell scripts (the owner's call): tooling is Go in `tools/`, or one documented command.
+`backup/backup` is the one bash program, inside the backup image.
 
 ## Stack
 
@@ -244,7 +248,7 @@ scripts/backup.sh / scripts/restore.sh    # database backup / restore
   explicit calls). **`V1` is applied on the live database with real data**: never
   edit an applied migration (Flyway's checksum check fails the boot) and never
   reset the volume - a schema change is a new `V<n>__*.sql`. Back up first
-  (`scripts/backup.sh`).
+  (`docker compose exec backup backup create`).
   Every table and what it holds: `docs/architecture.md` "Data model". Gotchas:
   `todo_list_link` and `activity_bar_item` are `@ElementCollection`s of the settings
   row, excluded from Hibernate's auto-versioning (it bumped the version on insert), so
@@ -365,10 +369,10 @@ scripts/backup.sh / scripts/restore.sh    # database backup / restore
   and check after every push that YouTube holds what the boards showed
   (`src/test/syncInvariants.js`). Drive edits through `src/test/syncHarness.jsx`.
 - **Tests gate every deploy (the user's explicit call).** Deploy only via
-  `scripts/deploy.sh` (all tests + build, then Compose, then checks the served
-  bundle) - `scripts/deploy.sh frontend` for a frontend-only redeploy that keeps
+  `go -C tools run ./deploy` (all tests + build, backup, then Compose, then checks the served
+  bundle) - `go -C tools run ./deploy frontend` for a frontend-only redeploy that keeps
   the login. Never run `docker compose up --build` by hand to ship a change, and
-  never report a fix as live if the script failed. No CI pipeline (the user's
+  never report a fix as live if it failed. No CI pipeline (the user's
   call) - the tests run locally. The backend must keep >= 80% line coverage
   (JaCoCo, enforced by `mvn verify`).
 - **Deploy**: Docker Compose. `docker-compose.yml` (prod-style multi-stage builds, what
@@ -408,12 +412,12 @@ scripts/backup.sh / scripts/restore.sh    # database backup / restore
   opt-in `BACKUP_KEEP_HOURS/DAYS/WEEKS/MONTHS` (0); tagged ones and the newest with user
   data are never deleted). Old backups (`tierlistfm-*.sql.gz`, the retired
   postgres-backup-local `last/ daily/ weekly/ monthly/yt-*.sql.gz`) list and restore as
-  format 0. `scripts/backup.sh [--tag]` = `backup create`; `scripts/restore.sh
-  [name|latest] [--yes]` = contract section 5 (verify, ask, stop `backup.stop`, `backup
-  restore`, start again). Shared bits in `scripts/common.sh`: they and
-  `deploy.sh` honour `COMPOSE_PROJECT_NAME` (old: `TIERLISTFM_PROJECT`), `COMPOSE_FILE`,
-  `COMPOSE_ENV_FILES`, so hl can drive them. `scripts/deploy.sh` builds the backup image
-  and runs `backup.sh` before deploying when `db` is up, builds with the `BASE_PATH`
+  format 0. There are no wrapper scripts: `hl backup` / `hl restore` (contract section 5), or
+  `docker compose exec backup backup create|restore <name|latest>` with `backup.stop`
+  (`backend`) stopped around a restore. `tools/deploy` (Go) honours `COMPOSE_PROJECT_NAME`
+  (old: `TIERLISTFM_PROJECT`), `COMPOSE_FILE`, `COMPOSE_ENV_FILES`, so a homelab tool's
+  project is deployed in place; it builds the backup image and takes a backup before
+  deploying when `db` is up (and deploys nothing if that fails), builds with the `BASE_PATH`
   Compose resolves and checks the bundle the new frontend container's own nginx serves
   (works behind a proxy too). `.env` is never in a backup.
   Use these instead of hand-made CSV/pg_dump copies before a schema reset.
@@ -674,8 +678,8 @@ ask the user rather than guess. Tick items there as they land.
   commit messages or PR descriptions.** The user had these stripped from all existing
   history with `git filter-repo` and does not want Claude credited as an author
   anywhere in this repo's git history, going forward.
-- After changing code, redeploy with `scripts/deploy.sh` (or `scripts/deploy.sh
-  frontend`) before saying a fix is live - it runs every test first and refuses to
+- After changing code, redeploy with `go -C tools run ./deploy` (or `go -C tools run
+  ./deploy frontend`) before saying a fix is live - it runs every test first and refuses to
   deploy on a failure, then verifies the served bundle hash is the one just built
   (this repo has a history of "fixes" that were actually just a stale cached
   bundle).
