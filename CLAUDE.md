@@ -404,8 +404,9 @@ scripts/backup.sh / scripts/restore.sh    # database backup / restore
   check against the COPY blocks), `restore <name|latest>` (load into `<db>_restoring`,
   `pre-restore` safety backup, rename the live db aside, swap, re-check, roll back with
   exit 4) and `run` (supercronic on `BACKUP_SCHEDULE`, `@hourly`: create + retention of the
-  flat `BACKUP_LOCATION` to the newest untagged archive per day/ISO week/month, 7/4/6;
-  tagged ones are never deleted). Old backups (`tierlistfm-*.sql.gz`, the retired
+  flat `BACKUP_LOCATION` to the newest `BACKUP_KEEP_LAST` (3) untagged archives, plus
+  opt-in `BACKUP_KEEP_HOURS/DAYS/WEEKS/MONTHS` (0); tagged ones and the newest with user
+  data are never deleted). Old backups (`tierlistfm-*.sql.gz`, the retired
   postgres-backup-local `last/ daily/ weekly/ monthly/yt-*.sql.gz`) list and restore as
   format 0. `scripts/backup.sh [--tag]` = `backup create`; `scripts/restore.sh
   [name|latest] [--yes]` = contract section 5 (verify, ask, stop `backup.stop`, `backup

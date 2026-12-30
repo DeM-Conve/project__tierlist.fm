@@ -198,9 +198,10 @@ one archive, `tierlist.fm-YYYYmmdd-HHMMSS.tar.gz`: a plain-SQL `pg_dump` (`db.sq
 `user_rows`: the number of rows in `app_user`, the signed-in accounts). The
 `backup` service (the app's own small image in `backup/`) takes one every hour into
 `./backups/` (or `BACKUP_LOCATION`; `BACKUP_SCHEDULE`, `TZ`) and thins that folder: it keeps
-every backup from the last 24 hours (`BACKUP_KEEP_HOURS`), then the newest backup per day for
-7 days, per week for 4 weeks and per month for 6 months (`BACKUP_KEEP_DAYS` / `_WEEKS` /
-`_MONTHS`), so hourly runs don't pile up. The newest backup that has user data
+the last 3 backups (`BACKUP_KEEP_LAST`). To keep more history, opt in with
+`BACKUP_KEEP_HOURS` (every backup that recent) or `BACKUP_KEEP_DAYS` / `_WEEKS` / `_MONTHS`
+(the newest per day / week / month); all are 0 (off) by default and add to the last 3.
+The newest backup that has user data
 (`user_rows` above 0, or an older archive without the key) is always kept, so a fresh empty
 install can't thin away your real backups. While `app_user` is empty (nobody has signed in
 yet) the hourly run logs `no user data yet - skipping scheduled backup` and neither backs up

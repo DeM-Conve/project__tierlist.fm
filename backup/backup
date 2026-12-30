@@ -15,9 +15,9 @@
 # last/ daily/ weekly/ monthly/) still list, verify and restore, as format 0.
 #
 # Connects with the libpq variables PGHOST, PGPORT, PGUSER, PGPASSWORD and PGDATABASE.
-# Settings: BACKUP_SCHEDULE (@hourly), BACKUP_KEEP_HOURS (24), BACKUP_KEEP_DAYS (7),
-# BACKUP_KEEP_WEEKS (4), BACKUP_KEEP_MONTHS (6), TZ, APP_VERSION. Messages go to stderr; stdout carries
-# only the results above. Exit codes: 0 ok, 1 failed, 2 usage, 3 verify failed
+# Settings: BACKUP_SCHEDULE (@hourly), BACKUP_KEEP_LAST (3), BACKUP_KEEP_HOURS,
+# BACKUP_KEEP_DAYS, BACKUP_KEEP_WEEKS, BACKUP_KEEP_MONTHS (all 0 = off), TZ,
+# APP_VERSION. Messages go to stderr; stdout carries only the results above. Exit codes: 0 ok, 1 failed, 2 usage, 3 verify failed
 # (nothing changed), 4 restore failed and was rolled back.
 # create, the scheduled create + retention and restore take <BACKUP_DIR>/.backup.lock
 # (flock) and wait for each other, so they never run at the same time.
@@ -374,17 +374,18 @@ newest_with_data() {
   done < <(list_contract)
 }
 
-# Keeps every untagged archive younger than BACKUP_KEEP_HOURS, the newest untagged
-# archive per day / ISO week / month for the newest BACKUP_KEEP_DAYS days, _WEEKS weeks
-# and _MONTHS months that have backups, and the newest untagged archive with user data.
+# Keeps the newest BACKUP_KEEP_LAST untagged archives and the newest untagged archive with
+# user data. Optional additions (0 = off): every untagged archive younger than
+# BACKUP_KEEP_HOURS, and the newest untagged one per day / ISO week / month for the newest
+# BACKUP_KEEP_DAYS days, _WEEKS weeks and _MONTHS months that have backups.
 # Tagged archives and older-format files are never deleted.
 retention() {
-  local kh="${BACKUP_KEEP_HOURS:-24}" kd="${BACKUP_KEEP_DAYS:-7}" kw="${BACKUP_KEEP_WEEKS:-4}" km="${BACKUP_KEEP_MONTHS:-6}"
+  local kl="${BACKUP_KEEP_LAST:-3}" kh="${BACKUP_KEEP_HOURS:-0}" kd="${BACKUP_KEEP_DAYS:-0}" kw="${BACKUP_KEEP_WEEKS:-0}" km="${BACKUP_KEEP_MONTHS:-0}"
   local v
-  for v in "$kh" "$kd" "$kw" "$km"; do
-    [[ "$v" =~ ^[0-9]+$ ]] || { log "!! Retention skipped: BACKUP_KEEP_HOURS/_DAYS/_WEEKS/_MONTHS must be whole numbers"; return 0; }
+  for v in "$kl" "$kh" "$kd" "$kw" "$km"; do
+    [[ "$v" =~ ^[0-9]+$ ]] || { log "!! Retention skipped: BACKUP_KEEP_LAST/_HOURS/_DAYS/_WEEKS/_MONTHS must be whole numbers"; return 0; }
   done
-  local e name tag d w m keep nd=0 nw=0 nm=0 now protect
+  local e name tag d w m keep nl=0 nd=0 nw=0 nm=0 now protect
   local -A seen_d=() seen_w=() seen_m=()
   now="$(date +%s)"
   protect="$(newest_with_data)"
@@ -392,6 +393,7 @@ retention() {
     [ -z "$tag" ] || continue
     d="$(date -d "@$e" +%Y-%m-%d)"; w="$(date -d "@$e" +%G-%V)"; m="$(date -d "@$e" +%Y-%m)"
     keep=false
+    if [ "$nl" -lt "$kl" ]; then nl=$((nl + 1)); keep=true; fi
     [ $((now - e)) -lt $((kh * 3600)) ] && keep=true
     [ "$name" = "$protect" ] && keep=true
     if [ -z "${seen_d[$d]:-}" ] && [ "$nd" -lt "$kd" ]; then seen_d[$d]=1; nd=$((nd + 1)); keep=true; fi
@@ -412,7 +414,7 @@ cmd_run() {
   workdir
   tab="$WORK/crontab"
   echo "$schedule backup scheduled" > "$tab"
-  log "==> $APP backups: '$schedule' into $DIR (keep all from the last ${BACKUP_KEEP_HOURS:-24} hours, ${BACKUP_KEEP_DAYS:-7} daily, ${BACKUP_KEEP_WEEKS:-4} weekly, ${BACKUP_KEEP_MONTHS:-6} monthly)"
+  log "==> $APP backups: '$schedule' into $DIR (keep the last ${BACKUP_KEEP_LAST:-3}; extra: ${BACKUP_KEEP_HOURS:-0} hours, ${BACKUP_KEEP_DAYS:-0} daily, ${BACKUP_KEEP_WEEKS:-0} weekly, ${BACKUP_KEEP_MONTHS:-0} monthly)"
   exec supercronic -passthrough-logs "$tab"
 }
 
