@@ -412,8 +412,10 @@ No shell scripts (the owner's call): tooling is Go in `tools/`, or one documente
   restore's safety backup): at most `BACKUP_KEEP_LAST` (3) archives in all, tagged and
   `pre-restore` ones included - the 2 newest plus the one with the most user data (biggest
   `db.sql` among those with accounts), or the 3rd newest if that is one of the 2. Never
-  deleted: the archive just created, the one just restored (so there can be 4 until the
-  next backup) and files that don't match the archive name. Opt-in
+  deleted: the archive just created, the one with the most user data (whatever
+  `BACKUP_KEEP_LAST`), the one just restored (so there can be 4 until the next backup),
+  unreadable archives (warned about, not counted) and files that don't match the archive name. A refused
+  delete only warns: the backup still succeeds. Opt-in
   `BACKUP_KEEP_HOURS/DAYS/WEEKS/MONTHS` (0) only keep more. Old backups (`tierlistfm-*.sql.gz`, the retired
   postgres-backup-local `last/ daily/ weekly/ monthly/yt-*.sql.gz`) list and restore as
   format 0. There are no wrapper scripts: `hl backup` / `hl restore` (contract section 5), or

@@ -212,7 +212,8 @@ resolve() {
   n="${n#"$DIR"/}"
   case "$n" in /*|*..*|"") die 2 "give the archive's name relative to the backup folder: '$1'" ;; esac
   [ -f "$DIR/$n" ] || die 1 "no such backup: $n (see: backup list)"
-  echo "$n"
+  # The name as `list` gives it ("./x" and links too): retention protects it by that name.
+  realpath --relative-to="$DIR" "$DIR/$n"
 }
 
 manifest_get() { sed -n "s/^$1=//p" "$2" | head -1; }
@@ -424,27 +425,25 @@ archive_user_rows() {
   if [[ "$n" =~ ^[0-9]+$ ]]; then echo "$n"; else echo unknown; fi
 }
 
-# The archive with the most user data: the biggest dump (user_rows counts only accounts,
-# so after a data loss a near-empty database still "has data", but its dump is small), the
-# newest of equals. One with no accounts counts as empty, whatever its size.
-most_data() {
-  local name size max=0 best=""
-  while IFS=$'\t' read -r _ name _; do
-    size="$(tar -tvzf "$DIR/$name" db.sql 2>/dev/null | awk '{ print $3 }')" || continue
-    [ "${size:-0}" -gt "$max" ] || continue
-    [ "$(archive_user_rows "$name")" != 0 ] || continue
-    max="$size"; best="$name"
-  done < <(list_contract)
-  echo "$best"
+# How much user data archive $1 has: the size of its dump (user_rows counts only accounts,
+# so after a data loss a near-empty database still "has data", but its dump is small), 0 if
+# it has no accounts. Fails if the archive can't be read to its end.
+user_data_size() {
+  local size rows
+  size="$(tar -tvzf "$DIR/$1" db.sql 2>/dev/null | awk '{ print $3 }')" || return 1
+  rows="$(archive_user_rows "$1")"
+  [ -n "$size" ] && [ -n "$rows" ] || return 1
+  if [ "$rows" = 0 ]; then echo 0; else echo "$size"; fi
 }
 
 # Runs after every new backup. Keeps BACKUP_KEEP_LAST archives in all, tagged and
-# pre-restore ones included: the newest ones, with the last place for the archive with the
-# most user data (or the next newest, if that one is already kept). Optional additions
+# pre-restore ones included: the new one, the one with the most user data (the newest of
+# equals; kept even if BACKUP_KEEP_LAST is 1) and the next newest. Optional additions
 # (0 = off): every archive younger than BACKUP_KEEP_HOURS, and the newest one per day / ISO
 # week / month for the newest BACKUP_KEEP_DAYS days, _WEEKS weeks and _MONTHS months that
 # have backups. Never deletes $1 (the archive just created, counted as the newest whatever
-# the clock says), $2 (the one just restored, if any) or older-format files.
+# the clock says), $2 (the one just restored, if any), an archive it can't read (it may be
+# the only copy of something; not counted) or older-format files.
 retention() {
   local created="$1" restored="${2:-}"
   local kl="${BACKUP_KEEP_LAST:-3}" kh="${BACKUP_KEEP_HOURS:-0}" kd="${BACKUP_KEEP_DAYS:-0}" kw="${BACKUP_KEEP_WEEKS:-0}" km="${BACKUP_KEEP_MONTHS:-0}"
@@ -452,21 +451,27 @@ retention() {
   for v in "$kl" "$kh" "$kd" "$kw" "$km"; do
     [[ "$v" =~ ^(0|[1-9][0-9]*)$ ]] || { log "!! Retention skipped: BACKUP_KEEP_LAST/_HOURS/_DAYS/_WEEKS/_MONTHS must be whole numbers"; return 0; }
   done
-  local e name d w m n=0 nd=0 nw=0 nm=0 now most
+  local e name d w m n nd=0 nw=0 nm=0 now size max=0 most=""
   local -a names=("$created")
   local -A epoch=() keep=() seen_d=() seen_w=() seen_m=()
   while IFS=$'\t' read -r e name _; do
+    if ! size="$(user_data_size "$name")"; then
+      log "!! Retention: $name can't be read (damaged, or not yours?) - keeping it; check it yourself"
+      continue
+    fi
+    # On a tie the new archive wins, then the newest.
+    if [ "$size" -gt "$max" ] || { [ "$name" = "$created" ] && [ "$size" -gt 0 ] && [ "$size" -eq "$max" ]; }; then
+      max="$size"; most="$name"
+    fi
     epoch[$name]="$e"
     [ "$name" = "$created" ] || names+=("$name")
   done < <(list_contract)
-  [ -n "${epoch[$created]:-}" ] || { log "!! Retention skipped: $created is not in $DIR"; return 0; }
+  [ -n "${epoch[$created]:-}" ] || { log "!! Retention skipped: the new $created is missing or can't be read"; return 0; }
 
-  most="$(most_data)"
-  for name in "${names[@]}"; do   # the newest, all but the last place (at least one)
-    [ "$n" -eq 0 ] || [ "$n" -lt $((kl - 1)) ] || break
-    keep[$name]=1; n=$((n + 1))
-  done
-  for name in ${most:+"$most"} "${names[@]}"; do   # the last place
+  keep[$created]=1
+  [ -z "$most" ] || keep[$most]=1
+  n="${#keep[@]}"
+  for name in "${names[@]}"; do   # the next newest fill the other places
     [ "$n" -lt "$kl" ] || break
     [ -z "${keep[$name]:-}" ] || continue
     keep[$name]=1; n=$((n + 1))
@@ -485,7 +490,7 @@ retention() {
     seen_d[$d]=1; seen_w[$w]=1; seen_m[$m]=1
     if [ -z "${keep[$name]:-}" ]; then
       log "==> Retention: deleting $name"
-      rm -f "${DIR:?}/${name:?}"
+      rm -f "${DIR:?}/${name:?}" || log "!! Retention: could not delete $name - the backup itself is fine"
     fi
   done
 }

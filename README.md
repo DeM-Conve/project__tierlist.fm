@@ -204,7 +204,9 @@ and the one with the most user data (the biggest database dump that has accounts
 the 3rd newest if that one is among the 2. Hourly backups, ones you take by hand, tagged ones
 and the `pre-restore` safety copies all count, so **a tag does not protect a backup: copy one
 you want to keep out of the folder**. The backup just made is never deleted, nor is the one
-just restored (so there can be 4 until the next backup). To keep more history, raise
+just restored (so there can be 4 until the next backup). The one with the most user data stays
+even with `BACKUP_KEEP_LAST=1`. One that can't be read (damaged, wrong owner) is not counted
+and never deleted either: the log warns about it on every run until you look at it. To keep more history, raise
 `BACKUP_KEEP_LAST` or opt in with `BACKUP_KEEP_HOURS` (every backup that recent) or
 `BACKUP_KEEP_DAYS` / `_WEEKS` / `_MONTHS` (the newest per day / week / month); these are 0
 (off) by default and only keep more.

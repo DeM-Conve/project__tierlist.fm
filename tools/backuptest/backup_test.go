@@ -32,6 +32,8 @@ func TestMain(m *testing.M) {
 		os.Exit(pgDump(os.Args[1:]))
 	case "pg_isready":
 		os.Exit(0)
+	case "rm":
+		os.Exit(rm(os.Args[1:]))
 	}
 	os.Exit(m.Run())
 }
@@ -168,6 +170,19 @@ func pgDump(args []string) int {
 	return 0
 }
 
+// rm refuses to delete the file named in FAIL_RM.
+func rm(args []string) int {
+	for _, a := range args {
+		if strings.HasPrefix(a, "-") {
+			continue
+		}
+		if filepath.Base(a) == os.Getenv("FAIL_RM") || os.RemoveAll(a) != nil {
+			return 1
+		}
+	}
+	return 0
+}
+
 // --- the fixture ------------------------------------------------------------------
 
 type env struct {
@@ -188,7 +203,7 @@ func setup(t *testing.T) *env {
 	}
 	self, err := os.Executable()
 	e.must(err)
-	for _, name := range []string{"psql", "pg_dump", "pg_isready"} {
+	for _, name := range []string{"psql", "pg_dump", "pg_isready", "rm"} {
 		e.must(os.Symlink(self, filepath.Join(bin, name)))
 	}
 	e.path = bin + string(os.PathListSeparator) + os.Getenv("PATH")
@@ -348,9 +363,55 @@ func TestRetentionNeverDeletesTheNewArchive(t *testing.T) {
 	e := setup(t)
 	e.database(1, 0)
 	for h := 1; h <= 4; h++ {
-		e.fake("", -h, 1, 5) // made "later": the clock went back
+		e.fake("", -h, 1, 0) // made "later": the clock went back
 	}
 	e.keeps(e.backup(0, []string{"BACKUP_KEEP_LAST=1"}, "create"))
+}
+
+func TestRetentionAlwaysKeepsMostData(t *testing.T) {
+	for _, last := range []string{"1", "2"} {
+		t.Run(last, func(t *testing.T) {
+			e := setup(t)
+			e.database(1, 0)
+			big := e.fake("", 5, 1, 500)
+			e.fake("", 2, 1, 0)
+			e.fake("", 1, 1, 0)
+			e.keeps(big, e.backup(0, []string{"BACKUP_KEEP_LAST=" + last}, "create"))
+		})
+	}
+}
+
+func TestRetentionKeepsUnreadableArchives(t *testing.T) {
+	e := setup(t)
+	e.database(1, 0)
+	big := e.fake("", 9, 1, 500)
+	e.fake("", 8, 1, 0)
+	cut, second := e.fake("", 2, 1, 900), e.fake("", 3, 1, 0)
+	garbage := e.fake("", 1, 1, 900)
+	path := filepath.Join(e.dir, cut)
+	info, err := os.Stat(path)
+	e.must(err)
+	e.must(os.Truncate(path, info.Size()/2))
+	e.must(os.WriteFile(filepath.Join(e.dir, garbage), []byte("not a gzip file"), 0o600))
+	// They take no place from the good ones either.
+	e.keeps(big, second, cut, garbage, e.backup(0, nil, "create"))
+	for _, name := range []string{cut, garbage} {
+		if !strings.Contains(e.stderr, name+" can't be read") {
+			t.Errorf("no warning about %s:\n%s", name, e.stderr)
+		}
+	}
+}
+
+func TestRefusedDeleteDoesNotFailTheBackup(t *testing.T) {
+	e := setup(t)
+	e.database(1, 0)
+	e.fake("", 5, 1, 0)
+	stuck := e.fake("", 4, 1, 0) // deleted before the older one
+	third, second := e.fake("", 2, 1, 0), e.fake("", 1, 1, 0)
+	e.keeps(stuck, third, second, e.backup(0, []string{"FAIL_RM=" + stuck}, "create"))
+	if !strings.Contains(e.stderr, "could not delete "+stuck) {
+		t.Errorf("no warning:\n%s", e.stderr)
+	}
 }
 
 func TestRetentionTouchesOnlyItsArchives(t *testing.T) {
@@ -388,6 +449,19 @@ func TestRestoreKeepsTheRestoredArchive(t *testing.T) {
 	e.keeps(old, big, second, safety)
 	time.Sleep(1100 * time.Millisecond) // a later stamp than the safety backup's
 	e.keeps(big, safety, e.backup(0, nil, "create"))
+}
+
+func TestRestoreByPathKeepsTheRestoredArchive(t *testing.T) {
+	for _, prefix := range []string{"./", ".//./", "DIR/", "DIR/./"} {
+		t.Run(prefix, func(t *testing.T) {
+			e := setup(t)
+			e.database(1, 7)
+			old, big := e.fake("", 9, 2, 3), e.fake("", 8, 1, 500)
+			second := e.fake("", 1, 1, 0)
+			safety := e.backup(0, nil, "restore", strings.Replace(prefix, "DIR", e.dir, 1)+old)
+			e.keeps(old, big, second, safety)
+		})
+	}
 }
 
 func TestFailuresDeleteNothing(t *testing.T) {
