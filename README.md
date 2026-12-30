@@ -229,6 +229,7 @@ docker compose exec backup backup verify <name>               # check one; chang
 To restore, stop the backend, restore, start it again (restarting it logs everyone out):
 
 ```bash
+docker compose exec backup backup verify latest    # or a name; stop here if it fails
 docker compose stop backend
 docker compose exec backup backup restore latest   # or a name from `backup list`
 docker compose start backend
@@ -250,8 +251,8 @@ the same way (`backup restore daily/yt-20261011.sql.gz`). Nothing deletes them; 
 them yourself once you no longer need them.
 
 With [hl](https://github.com/DeM-Conve/project__hl), `hl backup tierlist.fm` and
-`hl restore tierlist.fm [name|latest]` do the same (the restore asks first and stops and
-starts the backend itself). The backup service follows hl's
+`hl restore tierlist.fm latest|<name>` do the same (the restore asks first and stops and
+starts the backend itself; with no name, `hl restore tierlist.fm` only lists the backups). The backup service follows hl's
 [backup contract](https://github.com/DeM-Conve/project__hl/blob/main/docs/backup-contract.md).
 
 **Not in a backup: `.env`** - your Google client secret and database password. Keep a copy

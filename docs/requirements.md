@@ -249,6 +249,6 @@ numbering, staged moves when opening another board, ...); those are tracked in
    `go -C tools run ./deploy` (the documented, test-gated way to ship) starts the standalone
    `tierlistfm` Compose project and checks the bundle served on
    `localhost:TIERLIST_PORT`. An instance run by an external runner (e.g. a homelab tool
-   that uses its own Compose project name, a proxy and a sub-path) isn't what the script
-   deploys or checks. Should the script support that case (project name, URL to check),
+   that uses its own Compose project name, a proxy and a sub-path) isn't what that command
+   deploys or checks. Should `go -C tools run ./deploy` support that case (project name, URL to check),
    or should such instances be rebuilt by their runner after the tests pass?
