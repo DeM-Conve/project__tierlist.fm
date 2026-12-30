@@ -34,12 +34,13 @@ cd frontend && npm run dev                # Vite dev server (proxies /api to loc
 cd backend && mvn verify                  # backend unit + Testcontainers ITs + 80% coverage gate (needs Docker)
 docker compose -f docker-compose.dev.yml up   # live-reload stack
 go -C tools run ./deploy [frontend]       # the only way to ship: all tests, build, backup, Compose, served-bundle check
-go -C tools test ./...                    # tests of backup/backup and the deploy command
+go -C backup test ./...                   # tests of the backup program
+go -C tools test ./...                    # tests of the deploy command
 docker compose exec backup backup create|list|verify|restore    # database backup / restore (README)
 ```
 
 No shell scripts (the owner's call): tooling is Go in `tools/`, or one documented command.
-`backup/backup` is the one bash program, inside the backup image.
+The backup program is Go too, its own module in `backup/`, built into the backup image.
 
 ## Stack
 
@@ -402,7 +403,8 @@ No shell scripts (the owner's call): tooling is Go in `tools/`, or one documente
   archive `tierlist.fm-[<tag>-]YYYYmmdd-HHMMSS.tar.gz` (app slug `tierlist.fm`) holding
   `backup-info.txt` (format=1, app, app_version, created, db, Flyway schema_version, tag,
   `sha256.db.sql`) and `db.sql` (plain `pg_dump --no-owner --no-privileges`). The `backup`
-  Compose service is the app's own image (`backup/`: postgres:17-alpine + supercronic,
+  Compose service is the app's own image (`backup/`: postgres:17-alpine + supercronic
+  + a Go program, standard library only, that runs `pg_dump` / `psql`;
   labels `backup.contract: "1"`, `backup.stop: "backend"`) whose `backup` command does
   `create [--tag]`, `list`, `verify` (checksums + load into `<db>_verify`, per-table row
   check against the COPY blocks), `restore <name|latest>` (load into `<db>_restoring`,

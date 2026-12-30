@@ -35,7 +35,7 @@ fix/y  ──●────┤  PR (squash merge)
 5. Before pushing:
    - frontend: `cd frontend && npx vite build`
    - backend: `cd backend && mvn verify` (needs Docker for the Testcontainers ITs)
-   - `backup/` or `tools/`: `go -C tools test ./...`
+   - `backup/`: `go -C backup test ./...`; `tools/`: `go -C tools test ./...`
 
 ## Releases (maintainers)
 

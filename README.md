@@ -288,10 +288,10 @@ Backend tests - unit + integration against a throwaway Postgres (needs Docker):
 cd backend && mvn verify
 ```
 
-Tests of the backup program and the deploy command (Go 1.21+, bash, GNU date/tar, flock;
-no Docker or database):
+Tests of the backup program and the deploy command (Go 1.21+; no Docker or database):
 
 ```bash
+go -C backup test ./...
 go -C tools test ./...
 ```
 

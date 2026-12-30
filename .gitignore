@@ -13,3 +13,5 @@ target/
 
 # Database dumps (the compose backup service)
 backups/
+# go -C backup build
+/backup/backup
