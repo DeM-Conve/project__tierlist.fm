@@ -184,7 +184,7 @@ describe('parseTitle - default naming', () => {
   });
   it('reads a multi-word category', () => {
     expect(parse('Rap Album A')).toMatchObject({ category: 'Rap Album', tier: 'A' });
-    expect(parse('Indo Normal B')).toMatchObject({ category: 'Indo Normal', tier: 'B' });
+    expect(parse('Sample Board B')).toMatchObject({ category: 'Sample Board', tier: 'B' });
   });
   it('reads the to-do list', () => {
     expect(parse('Rap TODO')).toMatchObject({ category: 'Rap', tier: 'TODO' });
@@ -208,11 +208,11 @@ describe('parseTitle - own token and symbol tier names', () => {
   const parse = (t) => parseTitle(t, [CUSTOM]);
   it('reads the own token, category and tier', () => {
     expect(parse('[G] Rock T1')).toMatchObject({ fields: { tag: 'G' }, category: 'Rock', tier: 'S' });
-    expect(parse('[Chill] Indo_Normal TZ')).toMatchObject({ fields: { tag: 'Chill' }, category: 'Indo_Normal', tier: 'D' });
+    expect(parse('[Chill] Sample_Board TZ')).toMatchObject({ fields: { tag: 'Chill' }, category: 'Sample_Board', tier: 'D' });
   });
   it('reads the to-do name literally, symbols and all', () => {
     expect(parse('[G] Rock (**TODO**)')).toMatchObject({ category: 'Rock', tier: 'TODO' });
-    expect(parse('[G] Indo Normal (**TODO**)')).toMatchObject({ category: 'Indo Normal', tier: 'TODO' });
+    expect(parse('[G] Sample Board (**TODO**)')).toMatchObject({ category: 'Sample Board', tier: 'TODO' });
   });
   it('does not match a loosely named to-do list', () => {
     expect(parse('[G] Rock TODO')).toBeNull();
@@ -263,7 +263,7 @@ describe('renderTitle', () => {
   });
   it('round-trips with parseTitle for every tier', () => {
     for (const tier of ['S', 'A', 'B', 'C', 'D', 'TODO']) {
-      for (const category of ['Rock', 'Indo Normal', 'Indo_Normal', 'R&B', 'K-Pop']) {
+      for (const category of ['Rock', 'Sample Board', 'Sample_Board', 'R&B', 'K-Pop']) {
         const title = renderTitle(CUSTOM, { fields: { tag: 'G' }, category, tier });
         expect(parseTitle(title, [CUSTOM])).toMatchObject({ category, tier, fields: { tag: 'G' } });
       }

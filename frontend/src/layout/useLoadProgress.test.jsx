@@ -41,7 +41,7 @@ describe('useLoadProgress', () => {
     const { rerender } = renderHook(({ loading, key }) => useLoadProgress(loading, key), {
       initialProps: { loading: false, key: 'Rock' },
     });
-    rerender({ loading: true, key: 'Indo Normal' });
+    rerender({ loading: true, key: 'Sample Board' });
     // Reset first, then start - start() alone would carry on from 100%.
     expect(bar.set.mock.invocationCallOrder[0]).toBeLessThan(bar.start.mock.invocationCallOrder[0]);
     expect(bar.set).toHaveBeenCalledWith(0);
