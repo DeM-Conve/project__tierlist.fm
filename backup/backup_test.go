@@ -56,6 +56,7 @@ var (
 	datname  = regexp.MustCompile(`FROM pg_database WHERE datname = '([^']*)'`)
 	createDB = regexp.MustCompile(`^CREATE DATABASE "([^"]*)"`)
 	dropDB   = regexp.MustCompile(`^DROP DATABASE IF EXISTS "([^"]*)"`)
+	allowDB  = regexp.MustCompile(`^ALTER DATABASE "([^"]*)" WITH ALLOW_CONNECTIONS (true|false)`)
 	renameDB = regexp.MustCompile(`^ALTER DATABASE "([^"]*)" RENAME TO "([^"]*)"`)
 )
 
@@ -135,7 +136,19 @@ func fakePsql(args []string) int {
 			}
 		} else if m := dropDB.FindStringSubmatch(q); m != nil {
 			os.Remove(path(m[1]))
+			os.Remove(path(m[1]) + ".closed")
+			// LOST_DROP: the connection breaks once this database is dropped.
+			if os.Getenv("LOST_DROP") == m[1] {
+				return 2
+			}
+		} else if m := allowDB.FindStringSubmatch(q); m != nil {
+			if m[2] == "true" {
+				os.Remove(path(m[1]) + ".closed")
+			} else if os.WriteFile(path(m[1])+".closed", nil, 0o600) != nil {
+				return 1
+			}
 		} else if m := renameDB.FindStringSubmatch(q); m != nil {
+			os.Rename(path(m[1])+".closed", path(m[2])+".closed")
 			if os.Rename(path(m[1]), path(m[2])) != nil {
 				return 3
 			}
@@ -403,6 +416,14 @@ func TestRetentionKeepsUnreadableArchives(t *testing.T) {
 	}
 }
 
+func TestRetentionKeepsAnArchiveWithAnEmptyManifest(t *testing.T) {
+	e := setup(t)
+	e.database(1, 0)
+	odd := e.tarGz("tierlist.fm-20200101-000000.tar.gz", "backup-info.txt", "\n", "db.sql", string(dumpOf(1, 0)))
+	e.keeps(odd, e.fake("", 2, 1, 0), e.fake("", 1, 1, 0), e.backup(0, nil, "create"))
+	e.says(odd + " can't be read")
+}
+
 func TestRefusedDeleteDoesNotFailTheBackup(t *testing.T) {
 	e := setup(t)
 	e.database(1, 0)
@@ -547,6 +568,15 @@ func TestFailedRestoreRollsBack(t *testing.T) {
 	}
 }
 
+func TestRollbackReopensTheOldDatabase(t *testing.T) {
+	for _, extra := range []string{"", "LOST_DROP=yt"} {
+		e := setup(t)
+		e.database(1, 7)
+		e.backup(4, []string{"FAIL_ROWS=yt", extra}, "restore", e.fake("", 1, 2, 3))
+		e.holds("yt*", 1, 7) // and no yt.closed: it accepts connections again
+	}
+}
+
 func TestRestoreWithNoDatabase(t *testing.T) {
 	e := setup(t)
 	if safety := e.backup(0, nil, "restore", e.fake("", 1, 2, 3)); safety != "" {
@@ -559,7 +589,7 @@ func TestRestoreOverUndumpableData(t *testing.T) {
 	e := setup(t)
 	e.database(1, 7)
 	e.backup(0, []string{"FAIL_DUMP=1"}, "restore", e.fake("", 1, 2, 3))
-	e.holds("yt_broken_*", 1, 7)
+	e.holds("yt_broken_*[0-9]", 1, 7)
 	e.holds("yt", 2, 3)
 }
 

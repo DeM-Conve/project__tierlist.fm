@@ -242,6 +242,9 @@ func (p *program) inspect(name string) (c contents, err error) {
 			if err != nil {
 				return err
 			}
+			if strings.TrimSpace(string(m)) == "" {
+				return errors.New("empty " + manifestName)
+			}
 			if c.userRows = m.get("user_rows"); !wholeNumber.MatchString(c.userRows) {
 				c.userRows = "unknown"
 			}

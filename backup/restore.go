@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -353,9 +352,9 @@ func (s *swap) finish() error {
 // rollBack puts the old database back after the restored one did not check out.
 func (s *swap) rollBack() error {
 	logf("!! The restored database did not check out - rolling back")
-	dropErr := s.dropDatabase(s.db)
+	s.dropDatabase(s.db) // if it is still there, the rename below fails
 	if s.hasCurrent {
-		err := errors.Join(dropErr, s.admin("ALTER DATABASE "+identifier(s.old)+" RENAME TO "+identifier(s.db)))
+		err := s.admin("ALTER DATABASE " + identifier(s.old) + " RENAME TO " + identifier(s.db))
 		if err == nil {
 			err = s.allowConnections(s.db)
 		}
